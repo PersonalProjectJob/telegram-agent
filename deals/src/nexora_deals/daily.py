@@ -1,0 +1,128 @@
+"""The unattended daily run: deals, grand openings, learned addresses, activity report."""
+import json
+from datetime import datetime, timedelta
+
+from . import crawl, export
+from .activity import Activity
+from .agent import Agent
+from .places import Places
+from .research import Research
+from .sources import EASTERN, utc_now
+
+
+def load(path, default):
+    return json.loads(path.read_text('utf-8')) if path.exists() else default
+
+
+def registry(data):
+    """Operator entries win over addresses learned by the agent."""
+    return load(data / 'merchants-learned.json', []) + load(data / 'merchants.json', [])
+
+
+def waiting(data, today, imported):
+    """The newest recent batch of each group that holds rows Admin has not confirmed.
+
+    Unimported offers are collected again each day, so older files are superseded."""
+    newest = {}
+    for path in sorted((data / 'batches').glob('Nexora_*.json')):
+        if path.name.endswith(('.evidence.json', '.report.json')):
+            continue
+        fresh = datetime.fromtimestamp(path.stat().st_mtime, EASTERN).date() >= today - timedelta(days=2)
+        if fresh and any(row['external_id'] not in imported for row in load(path, [])):
+            group, when = path.name.split('_')[1], path.stat().st_mtime
+            newest[group] = max(newest.get(group, (0, '')), (when, path.name))
+    return sorted(name for _, name in newest.values())
+
+
+def run(data, activity_dir, client, policy, industry, sources, log):
+    note = Activity(activity_dir)
+    note.write()
+    try:
+        return _run(data, note, client, policy, industry, sources, log)
+    except BaseException as error:
+        note.finish('failed', f'Dừng vì lỗi {type(error).__name__}')
+        raise
+
+
+def _run(data, note, client, policy, industry, sources, log):
+    imported = load(data / 'imported.json', {})
+    deals = crawl.Run(client, policy, industry, registry(data), imported, log=log)
+    report = crawl.save(data / 'batches', 'Deals', deals.today, deals.rows, deals.evidence,
+                        deals.crawl(sources), deals.rejected)
+    settings = load(data / 'agent.json', {'vendors': []})
+    agent = Agent(settings['vendors'], settings.get('timeout_seconds', 900),
+                  settings.get('total_seconds', 2400), log=log)
+    openings, learned = Research(agent, client, Places(client, log=log), industry, policy), []
+    problem = ''
+    if agent.vendors:
+        try:
+            started = utc_now()
+            openings.openings(imported)
+            crawl.save(data / 'batches', 'GrandOpening', openings.today, openings.rows,
+                       openings.evidence, {
+                           'started_at': started, 'finished_at': utc_now(), 'agent': agent.used,
+                           'accepted': len(openings.rows), 'rejected': len(openings.rejected),
+                           'validation': 'DATA_VALIDATED' if openings.rows else 'REVIEW_REQUIRED',
+                           'import': 'IMPORT_SKIPPED'}, openings.rejected)
+            learned = openings.headquarters(deals.gaps['no_us_location'],
+                                            deals.places.domains)
+            if learned:
+                export.write_json(data / 'merchants-learned.json',
+                                  load(data / 'merchants-learned.json', []) + learned)
+        except Exception as error:  # the finished deals file must still be reported
+            log(f'agent phase: {type(error).__name__}: {error}')
+            problem = str(error) or type(error).__name__
+    _describe(note, report, openings, learned, agent, problem, waiting(data, deals.today, imported))
+    broken = [key for key, item in report['sources'].items() if item['status'] != 'ok']
+    status = 'failed' if len(broken) == len(sources) else 'warning' if broken or problem else 'ok'
+    summary = f'{len(deals.rows)} deal và {len(openings.rows)} grand opening đạt kiểm tra'
+    if status == 'ok' and not deals.rows:
+        summary = 'Không có deal mới: các offer đọc được đã import hoặc không đạt'
+    note.finish(status, summary,
+                agent.used)
+    return report, 1 if status == 'failed' else 0
+
+
+def _describe(note, report, openings, learned, agent, problem, files):
+    note.metrics, note.attention, note.sections = [], [], []
+
+    def metric(key, label, value):
+        note.metrics.append({'key': key, 'label': label, 'value': value, 'unit': ''})
+
+    metric('accepted', 'Deal đạt', report['accepted'])
+    metric('openings', 'Grand opening', len(openings.rows))
+    metric('codes', 'Có mã', report['coupons']['code'])
+    metric('rejected', 'Bị loại', report['rejected'] + len(openings.rejected))
+    metric('near_expiry', 'Sắp hết hạn', len(report['near_expiry']))
+    metric('unknown_expiry', 'Không rõ hạn', len(report['unknown_expiry']))
+    metric('learned', 'Trụ sở mới xác minh', len(learned))
+
+    def attend(level, text, hint):
+        note.attention.append({'level': level, 'text': text, 'hint': hint})
+
+    if files:
+        attend('action', f'{len(files)} file chờ import vào Nexora Admin: ' + ', '.join(files),
+               'Chạy lệnh check, rồi Imported Deals → Import Batches → Upload file.')
+    if not agent.vendors:
+        attend('action', 'Chưa chọn tài khoản OAuth cho agent nên chưa tìm Grand Opening.',
+               'Đăng nhập Codex, Claude hoặc agy, rồi khai báo trong agent.json.')
+    elif problem:
+        attend('action', 'Agent không chạy được: ' + problem, 'Đăng nhập lại vendor rồi chạy lại.')
+    for key, item in report['sources'].items():
+        if item['status'] != 'ok':
+            attend('warning', f"Nguồn {key} dừng giữa chừng: {item['status']}",
+                   'Lượt sau tự thử lại. Lặp lại nhiều ngày thì cần kiểm tra bộ đọc nguồn.')
+    names = report['gaps']['industry_unmapped']
+    if names:
+        attend('warning', 'Chưa có ngành cho: ' + ', '.join(names[:10]),
+               'Thêm một dòng vào rules/industry.md.')
+    note.sections += [
+        {'title': 'Theo nguồn', 'columns': ['Nguồn', 'Đạt', 'Đã xét', 'Trang đọc', 'Tình trạng'],
+         'rows': [[key, str(item['accepted']), str(item['candidates']), str(item['pages']),
+                   item['status']] for key, item in report['sources'].items()]},
+        {'title': 'Lý do loại', 'columns': ['Lý do', 'Số offer'],
+         'rows': [[key, str(value)] for key, value in sorted(
+             report['rejected_reasons'].items(), key=lambda pair: -pair[1])]},
+        {'title': 'File xuất', 'columns': ['File', 'Byte', 'SHA-256'],
+         'rows': [[name, str(item['bytes']), item['sha256'][:16]]
+                  for name, item in report['files'].items()]}]

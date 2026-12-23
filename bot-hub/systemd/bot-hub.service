@@ -1,0 +1,33 @@
+# USER unit: copy to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now bot-hub
+# Run "loginctl enable-linger $USER" so it stays up without a login session.
+[Unit]
+Description=Bot Hub (read-only web admin for bots)
+
+[Service]
+WorkingDirectory=%h/bot-hub
+Environment=PYTHONPATH=%h/bot-hub/src
+ExecStart=/usr/bin/python3 -m bot_hub --config %h/.config/bot-hub/config.json
+# Restart covers a Tailscale address that is not up yet. Exit 2 is a refused config: do not loop.
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+UMask=0077
+TasksMax=120
+MemoryMax=256M
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# AF_UNIX is needed by systemctl to reach the system and user buses.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Mount and namespace sandboxing in a user unit needs unprivileged user namespaces
+# (Ubuntu may restrict them). Enable, then check that system units still show a state.
+#ProtectSystem=strict
+#ProtectHome=read-only
+#PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
