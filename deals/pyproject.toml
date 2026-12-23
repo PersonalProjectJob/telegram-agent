@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexora-deals"
+version = "1.0.0"
+description = "US deals crawler producing Guideline v1.0 import files"
+requires-python = ">=3.11"
+dependencies = ["tzdata; platform_system == 'Windows'"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+nexora_deals = ["rules/*.md"]

@@ -1,0 +1,13 @@
+[Unit]
+Description=Nexora Deals daily crawl
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/nexora-deals
+Environment=PYTHONPATH=%h/nexora-deals/src PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+ExecStart=/usr/bin/python3 -m nexora_deals --data %h/nexora-deals-data daily --activity %h/bot-activity
+TimeoutStartSec=3600
+UMask=0077
+# No NoNewPrivileges here: it stops Ubuntu's sandboxed Firefox (snap) from starting.
+MemoryMax=2G

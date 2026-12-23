@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Bot Hub</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Tới nội dung chính</a>
+  <header>
+    <h1>Bot Hub</h1>
+    <div id="daybar" class="daybar" role="group" aria-label="Chọn ngày" hidden>
+      <button id="day-prev" type="button" class="btn icon" aria-label="Ngày trước">‹</button>
+      <input id="day" type="date" aria-label="Ngày xem">
+      <button id="day-next" type="button" class="btn icon" aria-label="Ngày sau">›</button>
+      <button id="day-today" type="button" class="btn">Hôm nay</button>
+    </div>
+    <p id="refresh" class="refresh"></p>
+    <p id="announce" class="sr" role="status"></p>
+    <div class="actions">
+      <button id="report-open" type="button" class="btn primary" hidden>Báo cáo ngày</button>
+      <button id="logout" type="button" class="btn" hidden>Đăng xuất</button>
+    </div>
+  </header>
+
+  <form id="login" class="login card" method="post" action="/api/login" hidden>
+    <h2>Đăng nhập</h2>
+    <label for="password">Mật khẩu</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <p id="login-error" class="error-text" role="alert"></p>
+    <button type="submit" class="btn primary">Đăng nhập</button>
+  </form>
+
+  <p id="startup" class="startup">Đang tải…</p>
+
+  <main id="main" tabindex="-1" hidden>
+    <div class="column">
+      <p id="banner" class="banner" hidden></p>
+      <section aria-labelledby="todo-title">
+        <h2 id="todo-title">Cần xử lý</h2>
+        <ul id="todo" class="todo"></ul>
+      </section>
+      <section class="bots" aria-labelledby="bots-title">
+        <h2 id="bots-title">Bot</h2>
+        <div class="tools">
+          <input id="search" type="search" placeholder="Tìm bot" aria-label="Tìm bot theo tên hoặc lý do">
+          <select id="filter" aria-label="Lọc theo trạng thái">
+            <option value="">Mọi trạng thái</option>
+            <option value="error">Lỗi</option>
+            <option value="action">Cần xử lý</option>
+            <option value="stale">Quá hạn</option>
+            <option value="stopped">Đã dừng</option>
+            <option value="warning">Cảnh báo</option>
+            <option value="ok">Ổn</option>
+            <option value="unknown">Chưa rõ</option>
+          </select>
+        </div>
+        <ul id="rows" class="rows"></ul>
+        <p id="empty" class="muted" hidden></p>
+      </section>
+    </div>
+    <aside id="detail" class="detail" aria-label="Chi tiết bot" hidden>
+      <button id="back" type="button" class="btn back">‹ Danh sách bot</button>
+      <div id="detail-body"></div>
+    </aside>
+  </main>
+
+  <dialog id="report" aria-labelledby="report-title">
+    <h2 id="report-title">Báo cáo ngày</h2>
+    <textarea id="report-text" readonly rows="18" aria-label="Nội dung báo cáo"></textarea>
+    <div class="dialog-actions">
+      <span id="copy-state" role="status"></span>
+      <button id="report-copy" type="button" class="btn primary">Sao chép</button>
+      <button id="report-close" type="button" class="btn">Đóng</button>
+    </div>
+  </dialog>
+</body>
+</html>
