@@ -1,13 +1,14 @@
 # Nexora Deals
 
-Crawl deal, coupon và grand opening tại Mỹ theo **Guideline v1.0 / SKILL v1.0**, kiểm chứng từng offer rồi xuất JSON + CSV cho Nexora Admin. Chỉ dùng thư viện chuẩn Python 3.11+.
+Crawl deal, coupon tại Mỹ và Việt Nam, grand opening tại Mỹ theo **Guideline v1.0 / SKILL v1.0**, kiểm chứng từng offer rồi xuất JSON + CSV cho Nexora Admin. Chỉ dùng thư viện chuẩn Python 3.11+.
 
 ## Chạy
 
 ```sh
 export PYTHONPATH=src
-python3 -m nexora_deals --data ~/nexora-deals-data crawl --target 20        # chỉ deals/coupons
-python3 -m nexora_deals --data ~/nexora-deals-data daily --activity ~/bot-activity
+python3 -m nexora_deals --data ~/nexora-deals-data crawl --target 20        # chỉ deals/coupons Mỹ
+python3 -m nexora_deals --data ~/nexora-deals-data crawl --market VN       # chỉ Việt Nam
+python3 -m nexora_deals --data ~/nexora-deals-data daily --activity ~/bot-activity   # Mỹ, Việt Nam, grand opening
 python3 -m nexora_deals --data ~/nexora-deals-data check FILE.json          # bắt buộc ngay trước khi upload
 python3 -m nexora_deals --data ~/nexora-deals-data refresh FILE.json        # file mới, bỏ dòng hết hạn hoặc đã import
 python3 -m nexora_deals --data ~/nexora-deals-data mark-imported FILE.json --batch-id ID [--except ID_BỊ_LOẠI ...]
@@ -30,11 +31,15 @@ Tool **không** tự upload. Chỉ cần file mới nhất của mỗi nhóm: of
 
 ## Nguồn
 
-> **Chưa bật lịch và chưa import** khi chưa xác nhận quyền dùng nguồn: điều khoản của TickedCodes và Coupons.com hạn chế crawl hoặc dùng thương mại, của DealNews chưa rà. Xem [tài liệu nghiệp vụ](../Docs/01-product/nexora-deals-noissue_business_261223_v1.0.0.md#source-permission).
+> Người vận hành quyết định bật lịch ngày 27/12/2026; Owner xử lý nếu có sự cố về quyền dùng nguồn. Lưu ý: điều khoản của TickedCodes và Coupons.com hạn chế crawl hoặc dùng thương mại, của DealNews chưa rà. Xem [tài liệu nghiệp vụ](../Docs/01-product/nexora-deals-noissue_business_261223_v1.0.0.md#source-permission).
 
-TickedCodes, Coupons.com và DealNews được đọc bằng Firefox thật theo robots.txt; nhịp nghỉ giữa hai trang nằm trong `policy.md`. Slickdeals, Groupon và RetailMeNot trả 403 hoặc trang chống bot nên không crawl và không tìm cách vượt.
+TickedCodes, Coupons.com và DealNews được đọc bằng Firefox thật theo robots.txt; nhịp nghỉ giữa hai trang nằm trong `policy.md`. Slickdeals và Groupon trả 403 hoặc trang chống bot, kể cả với Firefox, nên không crawl và không tìm cách vượt.
 
-**Trình duyệt.** Tool mở Firefox có giao diện trên màn hình ảo (Xvfb), hồ sơ trống, nên không hiện lên desktop và không dùng cookie hay đăng nhập của ai. Cần `firefox`, `geckodriver` và `xvfb-run` (bản Firefox snap của Ubuntu dùng được). Mã chỉ được nhận khi trang hoặc popup hiện đúng mã đó; mã ẩn được đọc từ popup, không bấm sang cửa hàng. Trang trả 403, 429 hoặc trang chống bot thì dừng nguồn đó và ghi vào báo cáo. `--no-browser` (đặt trước tên lệnh) đọc bằng HTTP thường, ví dụ khi chạy trên Windows; khi đó mã không được đối chiếu bằng mắt thấy trên trang.
+RetailMeNot và DontPayFull chỉ để tìm offer: offer phải hiện lại trên trang hãng mới được nhận. Hai nguồn này không nằm trong lượt hằng ngày, gọi bằng `--sources retailmenot dontpayfull`.
+
+**Việt Nam** (file `Nexora_DealsVN_*`, giữ nguyên tiếng Việt): PasGo, Hasaki, Guardian, CellphoneS. Với ba cửa hàng, giá mới, giá cũ và phần trăm phải khớp nhau, trang sản phẩm phải hiện đúng hai giá đó và còn hàng. Đồng hồ đếm ngược trên trang Hasaki là ngày kết thúc, nên deal hết trong ngày bị loại. Trần 3 offer tính theo thương hiệu sản phẩm, không theo cửa hàng. Địa chỉ là trụ sở ở chân trang, không có toạ độ. Thêm thị trường: một dòng trong `markets.py` và một bộ đọc nguồn.
+
+**Trình duyệt.** Tool mở Firefox có giao diện trên màn hình ảo (Xvfb), hồ sơ trống, nên không hiện lên desktop và không dùng cookie hay đăng nhập của ai. Cần `firefox`, `geckodriver` và `xvfb-run` (bản Firefox snap của Ubuntu dùng được). Mã chỉ được nhận khi trang hoặc popup hiện đúng mã đó; mã ẩn được đọc từ popup, không bấm sang cửa hàng. Trang trả 403, 429 hoặc trang chống bot thì dừng nguồn đó và ghi vào báo cáo. `--window` (đặt trước tên lệnh) mở cửa sổ trên desktop đang đăng nhập, vẫn hồ sơ trống. `--no-browser` đọc bằng HTTP thường, ví dụ khi chạy trên Windows; khi đó mã không được đối chiếu bằng mắt thấy trên trang.
 
 Trụ sở lấy từ Wikidata, toạ độ từ US Census. Không có địa chỉ đường phố thì dùng tâm thành phố và ghi `city_centroid` trong bằng chứng. Không tìm được trụ sở Mỹ thì loại offer.
 
@@ -51,6 +56,16 @@ Dùng để tìm Grand Opening và trụ sở còn thiếu. `<data>/agent.json`,
 ## Chạy hằng ngày
 
 Chép `systemd/nexora-deals.*` vào `~/.config/systemd/user/`, rồi `systemctl --user daemon-reload && systemctl --user enable --now nexora-deals.timer` (06:00 giờ Việt Nam). Kết quả hiện trong Bot Hub qua `~/bot-activity/nexora-deals/`.
+
+## Gửi file qua Telegram
+
+Sau mỗi lượt `daily`, các file đã qua `check` được gửi vào chat Telegram của Owner để import. Chưa thiết lập thì bỏ qua bước này. Thiết lập một lần, bằng đúng user chạy bot:
+
+1. Tạo bot riêng với `@BotFather` (`/newbot`).
+2. Ghi token vào `~/.config/nexora-deals/telegram.json` dạng `{"token": "..."}`, quyền `600`. Không gửi token qua chat và không commit.
+3. Chạy `python3 -m nexora_deals telegram-link`; Owner mở link in ra bằng tài khoản của mình và bấm Start. Chỉ chat dùng đúng mã một lần đó nhận file.
+
+`python3 -m nexora_deals --data ~/nexora-deals-data notify` gửi lại các file đang chờ import.
 
 ## Test
 

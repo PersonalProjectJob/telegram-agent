@@ -55,8 +55,11 @@ def _point(text):
     return (float(found[1]), float(found[2])) if found else None
 
 
-def pick(rows, name, domain):
-    """Choose the single current headquarters for a merchant, or None when ambiguous."""
+def pick(rows, name, domain, curated=False):
+    """Choose the single current headquarters for a merchant, or None when ambiguous.
+
+    `curated`: a person mapped this shop to the company in merchants.md, so the company may use
+    another website than the shop (gap.com and gapinc.com). The company name must still agree."""
     wanted = norm(name)
     core = norm(host(domain).rsplit('.', 1)[0]) if domain else wanted
     good = []
@@ -65,7 +68,7 @@ def pick(rows, name, domain):
         same_site = host(row['site']) == host(domain) if domain else site == wanted
         # Domain and name must both agree, so a defunct sibling brand sharing the
         # parent's website cannot supply its address.
-        if same_site and norm(row['iLabel']) in (wanted, core) and row['hq'] != row['st']:
+        if (same_site or curated) and norm(row['iLabel']) in (wanted, core) and row['hq'] != row['st']:
             good.append(row)
     preferred = [row for row in good if row['rank'].endswith('PreferredRank')]
     good = preferred or good
@@ -133,7 +136,7 @@ class Places:
             urls = {host(domain)} if domain else set()
             mine = [row for row in rows if row['key'] == real or
                     (row['key'].startswith('http') and host(row['key']) in urls)]
-            row = pick(mine, real, domain)
+            row = pick(mine, real, domain, norm(name) in self.aliases)
             state = STATES.get(row['stLabel']) if row else None
             if state:
                 self.found[norm(name)] = self._finish(

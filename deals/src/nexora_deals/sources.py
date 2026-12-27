@@ -96,6 +96,8 @@ def shows(text, code):
 
 class Source:
     key = name = ''
+    market = 'US'
+    regular = True  # part of every run; others only when named with --sources
 
     def __init__(self, client, log):
         self.client, self.log, self.pages = client, log, 0
@@ -222,9 +224,9 @@ class CouponsCom(Source):
         """Read the code in the popup a visitor gets, without the click that opens the shop."""
         if not hasattr(self.client, 'popup') or not (offer['code'] or offer['hidden_code']):
             return ''
-        number = offer['id'].removeprefix('coupons-')
+        page, number = offer['url'].split('#')[0], offer['id'].removeprefix('coupons-')
         try:
-            text = self.client.popup(f'{offer["url"]}#voucher-{number}', 'Code')
+            text = self.client.popup(f'{page}#voucher-{number}', 'Code')
         except Blocked:
             raise
         except FetchError:
@@ -255,7 +257,8 @@ class CouponsCom(Source):
             found.append(self.offer(
                 id=f'coupons-{item["idPool"]}', merchant=retailer['name'], title=title,
                 terms=[terms] if terms else [], code=item.get('code') or '',
-                hidden_code=not item.get('code') and 'code' in kind.lower(), url=url,
+                hidden_code=not item.get('code') and 'code' in kind.lower(),
+                url=f'{url}#voucher-{item["idPool"]}',  # the exact offer, not only the store page
                 starts=us_date(item['startTime']) if item.get('startTime') else None,
                 ends=us_end_date(item['endTime']) if item.get('endTime') else None,
                 checked=datetime.now(EASTERN).date(),  # listed as live when read
@@ -328,8 +331,6 @@ class DealNews(Source):
             category=category, availability=availability(text, 'online'))]
 
 
-SOURCES = {source.key: source for source in (TickedCodes, CouponsCom, DealNews)}
-# Tested 2026-12-23: these answer HTTP 403 or a challenge to automated clients. The
+# Tested 2026-12-23, also in a real Firefox window: these refuse or show a challenge. The
 # rules forbid working around that, so they are reported, not crawled.
-UNAVAILABLE = {'Slickdeals': 'HTTP 403 challenge', 'Groupon Coupons': 'HTTP 403',
-               'RetailMeNot': 'HTTP 403 (Tier 3)', 'DontPayFull': 'Tier 3: discovery only'}
+UNAVAILABLE = {'Slickdeals': 'refused, also in Firefox', 'Groupon Coupons': 'refused, also in Firefox'}
