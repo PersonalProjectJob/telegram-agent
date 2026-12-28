@@ -1,0 +1,14 @@
+[Unit]
+Description=Nexora Community PROD DNA rotation
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/repos/nexora-bot-hub/community
+Environment=PYTHONPATH=/data/repos/nexora-bot-hub/community/src
+Environment=NEXORA_COMMUNITY_DRAFT_DIR=/data/repos/nexora-bot-hub/data/community-draft
+Environment=NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
+Environment=NEXORA_COMMUNITY_ACTIVITY_DIR=/data/repos/nexora-bot-hub/data/bot-activity
+ExecStart=/data/repos/nexora-bot-hub/data/community-prod/venv/bin/python -m nexora_community rotation
+TimeoutStartSec=8min
+UMask=0077

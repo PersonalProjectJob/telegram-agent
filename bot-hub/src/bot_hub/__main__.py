@@ -32,7 +32,7 @@ def set_password(config: config_module.Config) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="bot_hub", description="Read-only web admin for bots.")
+    parser = argparse.ArgumentParser(prog="bot_hub", description="Unified web admin for bots.")
     parser.add_argument("command", nargs="?", choices=("serve", "set-password"), default="serve")
     parser.add_argument("--config", required=True)
     args = parser.parse_args(argv)

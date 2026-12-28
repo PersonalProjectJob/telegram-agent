@@ -12,7 +12,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-SETTINGS = Path.home() / '.config/nexora-deals/telegram.json'
+SETTINGS = Path(os.environ.get('NEXORA_DEALS_TELEGRAM_CONFIG') or '/data/repos/nexora-bot-hub/config/telegram.json')
 API = 'https://api.telegram.org'
 
 

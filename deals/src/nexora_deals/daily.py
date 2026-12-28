@@ -59,18 +59,43 @@ def _together(first, second):
     return both
 
 
+def _empty_report():
+    return {
+        'started_at': utc_now(),
+        'finished_at': utc_now(),
+        'accepted': 0,
+        'rejected': 0,
+        'rejected_reasons': {},
+        'coupons': {'code': 0, 'no_code': 0},
+        'sources': {},
+        'files': {},
+        'gaps': {'no_us_location': [], 'industry_unmapped': []},
+        'unknown_expiry': [],
+        'near_expiry': [],
+        'missing_logo': [],
+        'approximate_location': [],
+    }
+
+
 def _run(data, note, client, policy, industry, sources, log, vietnam=()):
     imported = load(data / 'imported.json', {})
     deals = crawl.Run(client, policy, industry, registry(data), imported, log=log)
-    report = crawl.save(data / 'batches', 'Deals', deals.today, deals.rows, deals.evidence,
-                        deals.crawl(sources), deals.rejected)
-    counts = f'{len(deals.rows)} deal'
+    report = None
+    counts_parts = []
+    if sources:
+        report = crawl.save(data / 'batches', 'Deals', deals.today, deals.rows, deals.evidence,
+                            deals.crawl(sources), deals.rejected)
+        counts_parts.append(f'{len(deals.rows)} deal Mỹ' if vietnam else f'{len(deals.rows)} deal')
     if vietnam:
         local = crawl.Run(client, policy, industry, registry(data), imported, today=today('VN'), log=log)
         found = local.crawl(vietnam)
-        report = _together(report, crawl.save(data / 'batches', MARKETS['VN']['group'], local.today,
-                                              local.rows, local.evidence, found, local.rejected))
-        counts = f'{len(deals.rows)} deal Mỹ, {len(local.rows)} deal Việt Nam'
+        vn_report = crawl.save(data / 'batches', MARKETS['VN']['group'], local.today,
+                               local.rows, local.evidence, found, local.rejected)
+        report = _together(report, vn_report) if report is not None else vn_report
+        counts_parts.append(f'{len(local.rows)} deal Việt Nam')
+    if report is None:
+        report = _empty_report()
+    counts = ', '.join(counts_parts) if counts_parts else '0 deal (không có nguồn nào được bật)'
     settings = load(data / 'agent.json', {'vendors': []})
     agent = Agent(settings['vendors'], settings.get('timeout_seconds', 900),
                   settings.get('total_seconds', 2400), log=log)
@@ -95,8 +120,14 @@ def _run(data, note, client, policy, industry, sources, log, vietnam=()):
             log(f'agent phase: {type(error).__name__}: {error}')
             problem = str(error) or type(error).__name__
     _describe(note, report, openings, learned, agent, problem, waiting(data, deals.today, imported))
+    total_sources = len(sources) + len(vietnam)
     broken = [key for key, item in report['sources'].items() if item['status'] != 'ok']
-    status = 'failed' if len(broken) == len(sources) + len(vietnam) else 'warning' if broken or problem else 'ok'
+    if not total_sources:
+        note.attention.append({'level': 'warning', 'text': 'Chưa bật thị trường hoặc nguồn crawl nào trong cấu hình.',
+                               'hint': 'Mở tab Cấu hình Crawl trên Bot Hub để bật nguồn Mỹ hoặc Việt Nam.'})
+        note.finish('warning', counts, agent.used)
+        return report, 0
+    status = 'failed' if len(broken) == total_sources else 'warning' if broken or problem else 'ok'
     summary = f'{counts} và {len(openings.rows)} grand opening đạt kiểm tra'
     if status == 'ok' and not report['accepted']:
         summary = 'Không có deal mới: các offer đọc được đã import hoặc không đạt'

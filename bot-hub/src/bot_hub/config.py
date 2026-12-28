@@ -26,15 +26,46 @@ class BotEntry:
     unit: str = ""
     unit_scope: str = "user"
     link: str = ""
+    controllable: bool = False
+
+
+@dataclass
+class DealsConfig:
+    bot_id: str = "nexora-deals"
+    data_dir: Path | None = None
+    rules_dir: Path | None = None
+
+
+@dataclass
+class CommunityConfig:
+    bot_id: str = "nexora-community"
+    roster_path: Path | None = None
+    sessions_dir: Path | None = None
+    events_path: Path | None = None
+    runtime_config_path: Path | None = None
+    draft_timer: str = "nexora-community-draft.timer"
+    dryrun_service: str = "nexora-community-dryrun.service"
+    audit_service: str = "nexora-community-audit.service"
+    draft_service: str = "nexora-community-draft.service"
+
+
+@dataclass
+class ManagementConfig:
+    enabled: bool = False
+    deals: DealsConfig | None = None
+    community: CommunityConfig | None = None
+    audit_log_path: Path | None = None
+    systemd_user_dir: Path = field(default_factory=lambda: Path("~/.config/systemd/user").expanduser())
 
 
 @dataclass
 class Config:
     host: str = "127.0.0.1"
     port: int = 8790
-    activity_dir: Path = field(default_factory=lambda: Path("~/bot-activity").expanduser())
+    activity_dir: Path = field(default_factory=lambda: Path("/data/repos/nexora-bot-hub/data/bot-activity"))
     password_file: Path | None = None
     bots: list[BotEntry] = field(default_factory=list)
+    management: ManagementConfig = field(default_factory=ManagementConfig)
 
 
 def safe_link(value: object) -> str:
@@ -94,11 +125,96 @@ def _bot(raw: object) -> BotEntry:
         entry.link = safe_link(raw["link"])
         if not entry.link:
             raise ConfigError(f"bot {entry.id}: link must be http or https")
+    if "controllable" in raw:
+        if not isinstance(raw["controllable"], bool):
+            raise ConfigError(f"bot {entry.id}: controllable must be a boolean")
+        if raw["controllable"] and (entry.unit_scope != "user" or not entry.unit or entry.unit == "bot-hub.service"):
+            raise ConfigError(f"bot {entry.id}: controllable requires a user unit other than bot-hub.service")
+        entry.controllable = raw["controllable"]
     return entry
+
+
+def _resolve_path(base: Path, raw: object, label: str) -> Path:
+    if not isinstance(raw, str) or not raw:
+        raise ConfigError(f"{label} must be a path")
+    resolved = Path(raw).expanduser()
+    return resolved if resolved.is_absolute() else base / resolved
+
+
+def _management(raw: object, base: Path) -> ManagementConfig:
+    if raw is None:
+        return ManagementConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("management must be an object")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("management.enabled must be a boolean")
+    deals_cfg = None
+    if isinstance(raw.get("deals"), dict):
+        d = raw["deals"]
+        bot_id = d.get("bot_id", "nexora-deals")
+        if not valid_bot_id(bot_id):
+            raise ConfigError("management.deals.bot_id must be a valid bot id")
+        deals_cfg = DealsConfig(
+            bot_id=bot_id,
+            data_dir=_resolve_path(base, d["data_dir"], "management.deals.data_dir") if d.get("data_dir") else None,
+            rules_dir=_resolve_path(base, d["rules_dir"], "management.deals.rules_dir") if d.get("rules_dir") else None,
+        )
+    elif raw.get("deals") is not None:
+        raise ConfigError("management.deals must be an object")
+    community_cfg = None
+    if isinstance(raw.get("community"), dict):
+        c = raw["community"]
+        bot_id = c.get("bot_id", "nexora-community")
+        if not valid_bot_id(bot_id):
+            raise ConfigError("management.community.bot_id must be a valid bot id")
+        unit_fields = {}
+        for key, default_val, suffix in (
+            ("draft_timer", "nexora-community-draft.timer", ".timer"),
+            ("dryrun_service", "nexora-community-dryrun.service", ".service"),
+            ("audit_service", "nexora-community-audit.service", ".service"),
+            ("draft_service", "nexora-community-draft.service", ".service"),
+        ):
+            val = c.get(key, default_val)
+            if not isinstance(val, str) or not valid_unit(val) or not val.endswith(suffix):
+                raise ConfigError(f"management.community.{key} must be a valid {suffix} unit")
+            unit_fields[key] = val
+        community_cfg = CommunityConfig(
+            bot_id=bot_id,
+            roster_path=_resolve_path(base, c["roster_path"], "management.community.roster_path") if c.get("roster_path") else None,
+            sessions_dir=_resolve_path(base, c["sessions_dir"], "management.community.sessions_dir") if c.get("sessions_dir") else None,
+            events_path=_resolve_path(base, c["events_path"], "management.community.events_path") if c.get("events_path") else None,
+            runtime_config_path=(
+                _resolve_path(base, c["runtime_config_path"], "management.community.runtime_config_path")
+                if c.get("runtime_config_path")
+                else None
+            ),
+            **unit_fields,
+        )
+    elif raw.get("community") is not None:
+        raise ConfigError("management.community must be an object")
+    audit_log_path = (
+        _resolve_path(base, raw["audit_log_path"], "management.audit_log_path")
+        if raw.get("audit_log_path")
+        else (base / "audit.jsonl" if enabled else None)
+    )
+    systemd_user_dir = (
+        _resolve_path(base, raw["systemd_user_dir"], "management.systemd_user_dir")
+        if raw.get("systemd_user_dir")
+        else Path("~/.config/systemd/user").expanduser()
+    )
+    return ManagementConfig(
+        enabled=enabled,
+        deals=deals_cfg,
+        community=community_cfg,
+        audit_log_path=audit_log_path,
+        systemd_user_dir=systemd_user_dir,
+    )
 
 
 def load(path: str | os.PathLike) -> Config:
     source = Path(path)
+    base = source.resolve().parent
     try:
         raw = json.loads(source.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
@@ -110,14 +226,12 @@ def load(path: str | os.PathLike) -> Config:
         config.host, config.port = parse_bind(raw["bind"])
     for key in ("activity_dir", "password_file"):
         if key in raw:
-            if not isinstance(raw[key], str) or not raw[key]:
-                raise ConfigError(f"{key} must be a path")
-            resolved = Path(raw[key]).expanduser()
-            setattr(config, key, resolved if resolved.is_absolute() else source.resolve().parent / resolved)
+            setattr(config, key, _resolve_path(base, raw[key], key))
     bots = raw.get("bots", [])
     if not isinstance(bots, list):
         raise ConfigError("bots must be a list")
     config.bots = [_bot(item) for item in bots]
     if len({b.id for b in config.bots}) != len(config.bots):
         raise ConfigError("bot ids in config must be unique")
+    config.management = _management(raw.get("management"), base)
     return config

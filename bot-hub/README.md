@@ -1,86 +1,68 @@
 # Bot Hub
 
-Trang quản trị **chỉ đọc**: mọi bot và báo cáo việc trong ngày trên một màn hình.
-Chỉ dùng thư viện chuẩn Python 3.11+ (Windows cần thêm `tzdata`).
+Trang quản trị **tập trung** cho các bot trên máy chủ (Nexora Deals, Nexora Community AI Personas, Telegram Triage, NailHub, Source Mirror, v.v.). Chỉ dùng thư viện chuẩn Python 3.11+ (Windows cần thêm `tzdata`).
 
-## Thêm bot
+## Tính năng
 
-Không cần sửa code, không thêm menu. Chọn một trong hai (hoặc cả hai, trùng `id` thì gộp):
+1. **Tổng quan & báo cáo ngày** (giữ nguyên tương thích hợp đồng `bot.json` + `YYYY-MM-DD.json`):
+   - Trạng thái, việc cần xử lý, lọc/tìm kiếm, dải lịch sử 14 ngày, xem lại theo ngày, xuất văn bản báo cáo ngày.
+   - `Nexora Community` hiển thị thành **1 dòng duy nhất** ở màn tổng quan (vd: `Nexora Community (10 Personas)`), bấm vào xem bảng chi tiết từng persona.
+2. **Điều khiển dịch vụ scope `user`** (chỉ bật cho bot có `"controllable": true`, tuyệt đối cấm scope `system` và cấm tự điều khiển `bot-hub.service`):
+   - `Chạy ngay` (`start --no-block`), `Bật lịch` (`enable --now`), `Tắt lịch` (`disable --now`), `Dừng` (`stop`).
+   - Có hộp thoại xác nhận trước khi dừng bot, tắt lịch hoặc bật lại lịch `nexora-community-live.timer`.
+3. **Nhật ký (`journalctl`)**:
+   - Xem 50/100/200 dòng log gần nhất của service tương ứng (cả timer lẫn service).
+4. **Quản trị Nexora Deals**:
+   - Tab **File xuất**: danh sách batch `Nexora_*.json`, số dòng chờ import/đã import, tải trực tiếp JSON và CSV (`Content-Disposition: attachment`, chặn path traversal và symlink).
+   - Tab **Cấu hình Crawl**: bật/tắt thị trường Mỹ (`US`) & Việt Nam (`VN`), chọn nguồn crawl (kể cả Tier 3), chỉnh ngưỡng `policy` (ghi `policy-override.json`, có nút khôi phục mặc định) và cấu hình `agent.json` (Codex/Claude/agy, timeout).
+5. **Quản trị Nexora Community (AI Personas & Cài đặt hoạt động)**:
+   - Tab **Personas**: thống kê Tổng / Business / Personal / Session sẵn sàng, **Thêm / Sửa / Xoá** persona trong `roster.json` (tự backup vào `.roster-backups/` giữ tối đa 20 bản, kiểm tra trùng `dna`/`email`, không cho xoá persona cuối cùng), nút **Đồng bộ báo cáo** để quét lại `events.jsonl`, và chỉnh cấu hình chung (`mode`, `model`, `publication_enabled`, `cases`).
+   - Tab **Cài đặt hoạt động**: chỉnh `runtime-config.json` (`parallel`, cooldown bài/reply, lookback, `feed_pages`, `agy_model`, `priority_dnas`, danh sách UUID bài chặn comment), chạy kiểm tra an toàn qua unit systemd riêng (**Dry-run**, **Audit session**, **Draft AGY**) kèm xem log tại chỗ, và chỉnh lịch chạy `nexora-community-live.timer` / `nexora-community-draft.timer`.
+6. **Chỉnh lịch chạy (Schedule Editor)**:
+   - Sửa `OnCalendar` + `Persistent` cho các timer scope `user` trong allowlist (`nexora-deals.timer`, `nexora-community-live.timer`, `nexora-community-draft.timer`) qua drop-in `90-bothub-schedule.conf`.
+   - Kiểm tra trước 3 lần chạy kế tiếp bằng `systemd-analyze calendar --iterations=3`; lưu lịch **không bao giờ tự bật** một timer đang tắt.
+7. **Quản trị chung (`Quản trị`)**:
+   - **Hệ thống & Khẩn cấp**: CPU load, RAM, Disk, uptime máy & Bot Hub, trạng thái khóa **NailHub Source Mirror**, nút **Tạm dừng khẩn cấp toàn bộ bot** (tắt và dừng mọi unit/timer scope `user` điều khiển được, không dừng `bot-hub.service`).
+   - **Nhật ký thao tác (`audit.jsonl`)**: lưu mọi hành động quản trị & đăng nhập (không bao giờ ghi mật khẩu/secret/cookie).
+   - **Đổi mật khẩu trên web**: xác minh mật khẩu hiện tại (có rate-limit), áp dụng hash `scrypt` ngay trong RAM (không cần restart) và thu hồi toàn bộ phiên cũ khác.
 
-1. Bot ghi file hoạt động vào `<activity_dir>/<bot-id>/` (`bot-id` khớp `[a-z0-9][a-z0-9-]{0,47}`).
-   Trang tự thấy thư mục mới ở lần làm mới kế tiếp.
-2. Bot không ghi file: thêm một mục vào `bots` trong config (trạng thái lấy từ systemd), rồi khởi động lại.
+## Cấu hình
 
-`bot.json`:
+Sao chép `config.example.json` sang `/data/repos/nexora-bot-hub/config/config.json`:
 
-```json
-{"schema":1,"id":"nexora-deals","name":"Nexora Deals","description":"…","schedule":"Hằng ngày 06:00",
- "stale_after_hours":26,"unit":"nexora-deals.timer","unit_scope":"user"}
-```
+- `bind`: loopback (`127.0.0.1:8791`) hoặc IP Tailscale (`100.64.0.0/10`). Khi bind IP Tailscale **bắt buộc** có `password_file`.
+- `activity_dir`: thư mục báo cáo bot (mặc định `/data/repos/nexora-bot-hub/data/bot-activity`).
+- `password_file`: file chứa hash `scrypt` (quyền `0600`). Tạo/đổi mật khẩu bằng:
+  ```sh
+  PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src python3 -m bot_hub set-password --config /data/repos/nexora-bot-hub/config/config.json
+  ```
+- `management`:
+  - `enabled`: `true` để bật các API ghi và điều khiển (mặc định `false` — chỉ đọc).
+  - `audit_log_path`: đường dẫn file `audit.jsonl` (mặc định `<thư-mục-config>/audit.jsonl`).
+  - `deals`: `bot_id`, `data_dir`, `rules_dir`.
+  - `community`: `bot_id`, `roster_path`, `sessions_dir`, `events_path`, `runtime_config_path`, `draft_timer`, `dryrun_service`, `audit_service`, `draft_service`.
+- `bots`: thêm `"controllable": true` chỉ cho bot scope `user`.
 
-`YYYY-MM-DD.json` (ngày theo Asia/Ho_Chi_Minh):
+## API chính
 
-```json
-{"schema":1,"bot":"nexora-deals","day":"2026-12-23","updated_at":"2026-12-22T23:10:00Z",
- "runs":[{"id":"1","started_at":"2026-12-22T23:00:00Z","finished_at":null,"status":"ok","summary":"…",
-          "agent":{"vendor":"codex","model":"…"}}],
- "metrics":[{"key":"accepted","label":"Offer đạt","value":60,"unit":""}],
- "attention":[{"level":"action","text":"…","hint":"…"}],
- "sections":[{"title":"Theo nguồn","columns":["Nguồn","Đạt"],"rows":[["DealNews","20"]]}]}
-```
+- Đọc: `GET /api/overview`, `GET /api/bots/<id>`, `GET /api/bots/<id>/logs?lines=100`, `GET /api/deals/config`, `GET /api/deals/batches`, `GET /api/deals/batches/<filename>`, `GET /api/community/roster`, `GET /api/community/runtime`, `GET /api/community/actions/logs?kind=dryrun|audit|draft&lines=80`, `GET /api/schedules`, `GET /api/admin/health`, `GET /api/admin/audit?limit=100`.
+- Ghi (yêu cầu đăng nhập + kiểm tra `Host` & `Origin` khớp): `POST /api/bots/<id>/control`, `PUT /api/deals/config`, `POST /api/deals/config/reset`, `POST /api/community/personas`, `PUT /api/community/personas/<dna>`, `DELETE /api/community/personas/<dna>`, `PUT /api/community/settings`, `PUT /api/community/runtime`, `POST /api/community/runtime/reset`, `POST /api/community/actions`, `POST /api/community/sync-activity`, `POST /api/schedules/preview`, `PUT /api/schedules/<unit>`, `POST /api/schedules/<unit>/reset`, `POST /api/schedules/<unit>/toggle`, `POST /api/admin/password`, `POST /api/admin/emergency-pause`.
 
-`status`: `ok|warning|failed|running`. `level`: `action|warning|info`. Ghi file tạm rồi `rename`
-để trang không đọc phải file dở dang. Khi bắt đầu lượt mới, giữ lại `attention` cũ cho tới khi có kết quả mới,
-để việc đang chờ không biến mất khỏi trang.
-
-Giới hạn: file 1 MB; 100 lần chạy, 24 số liệu, 50 lưu ý, 10 bảng (8 cột, 100 dòng). Chữ quá dài bị cắt.
-Sai kiểu, sai `id`/`day`, JSON hỏng: bot vẫn hiện, kèm "Dữ liệu hoạt động không đọc được".
-
-## Chạy
-
-```sh
-export PYTHONPATH=~/bot-hub/src          # thư mục bot-hub chép vào ~/bot-hub
-mkdir -p ~/.config/bot-hub
-cp ~/bot-hub/config.example.json ~/.config/bot-hub/config.json
-python3 -m bot_hub --config ~/.config/bot-hub/config.json
-```
-
-Config (mọi khóa đều tùy chọn): `bind` (mặc định `127.0.0.1:8790`), `activity_dir`, `password_file`, `bots`
-(`id`, `name`, `description`, `schedule`, `stale_after_hours`, `unit`, `unit_scope`, `link`).
-
-Mở qua Tailscale: đặt `"bind": "100.x.y.z:8790"` và `"password_file": "~/.config/bot-hub/password"`, rồi
-`python3 -m bot_hub set-password --config FILE` và khởi động lại. Địa chỉ không phải loopback hay
-`100.64.0.0/10`, hoặc thiếu mật khẩu, thì không khởi động (mã thoát 2). Truy cập bằng đúng địa chỉ IP
-trong `bind`; tên MagicDNS bị từ chối (kiểm tra header Host). Kết nối là HTTP, mã hóa do Tailscale lo.
-
-Dịch vụ: chép `systemd/bot-hub.service` vào `~/.config/systemd/user/`, rồi
-`systemctl --user daemon-reload && systemctl --user enable --now bot-hub`.
-
-## Trạng thái
-
-Xét theo thứ tự, dòng khớp đầu tiên thắng.
-
-| # | Điều kiện | Trạng thái |
-|---|-----------|------------|
-| 1 | Dữ liệu hoạt động không đọc được | `error` (Lỗi) |
-| 2 | Unit failed (hoặc `Result` khác success), hoặc lần chạy gần nhất `failed` | `error` (Lỗi) |
-| 3 | Có lưu ý mức `action` | `action` (Cần xử lý) |
-| 4 | Hoạt động gần nhất cũ hơn `stale_after_hours` | `stale` (Quá hạn) |
-| 5 | Dịch vụ chạy liên tục không active, timer bị tắt hoặc hết lịch | `stopped` (Đã dừng) |
-| 6 | Lần chạy ghi `running` nhưng không còn gì chạy (không có unit thì sau `stale_after_hours` hoặc 24 giờ); dịch vụ vừa tự khởi động lại từ 3 lần; lần chạy hoặc lưu ý mức `warning` | `warning` (Cảnh báo) |
-| 7 | Đang chạy, đang active, hoặc vừa chạy ok | `ok` (Ổn) |
-| 8 | Còn lại | `unknown` (Chưa rõ) |
-
-- "Vừa chạy ok": trong `stale_after_hours` (không khai báo thì 48 giờ), hoặc job `oneshot` kết thúc success.
-- `oneshot` inactive với `Result=success` là bình thường.
-- Không có `systemctl`, unit không tồn tại hay quá 5 giây: trạng thái unit là "chưa rõ", không bao giờ tính là ổn.
-- Bot có ghi file thì tuổi hoạt động tính theo file; bot không ghi file thì theo systemd.
-- Xem hôm nay: nếu chưa có file hôm nay, lưu ý và lần chạy lấy từ file gần nhất (có ghi rõ ngày).
-- Xem ngày cũ: chỉ đánh giá theo file của ngày đó (không systemd, không tính quá hạn).
-
-## Kiểm tra
+## Chạy & dịch vụ systemd
 
 ```sh
-python -m unittest discover -s bot-hub/tests
+export PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src
+python3 -m bot_hub --config /data/repos/nexora-bot-hub/config/config.json
+```
+
+Dịch vụ user: chép `systemd/bot-hub.service` vào `~/.config/systemd/user/`, sau đó:
+
+```sh
+systemctl --user daemon-reload && systemctl --user enable --now bot-hub.service
+```
+
+Kiểm tra cú pháp frontend:
+
+```sh
 node --check bot-hub/src/bot_hub/static/app.js
 ```
