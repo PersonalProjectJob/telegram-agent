@@ -1,0 +1,9 @@
+[Unit]
+Description=Nexora Community PROD DNA rotation
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/nexora-community-prod
+ExecStart=%h/.local/share/nexora-community-prod/venv/bin/python %h/.local/share/nexora-community-prod/rotation.py
+TimeoutStartSec=8min
+UMask=0077
