@@ -1,0 +1,10 @@
+[Unit]
+Description=Nexora Community PROD cycles and five-minute resume checks
+
+[Timer]
+OnCalendar=*-*-* *:01/5:00 Asia/Ho_Chi_Minh
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

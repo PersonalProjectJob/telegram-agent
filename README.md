@@ -31,8 +31,16 @@ Packaging reads current source bytes, including reviewed edits that have not bee
 
 Extract the ZIP into a new folder, open its `agentfleet-console` subfolder and run the command above. No Git checkout, virtualenv or dependency install is needed for the console. `package-manifest.json` records every bundled source file's SHA256 and byte length; verification detects changes but is not a signed authenticity guarantee. ZIP paths use forward slashes and launchers work after relocation. The packager prints the archive SHA256 for transfer verification.
 
+## Feature documentation
+
+Use the [feature documentation rules and index](Docs/README.md) before creating or updating a feature document.
+
+**Nexora Community bots (10 DNA)** · `nexora-community-ai-personas` · [Source and operations guide](Docs/README.md#nexora-community-ai-personas) · [Rotation entry point](deploy/nexora-community/rotation.py).
+
 ## Telegram triage documentation
 
 [Canonical business rules TG-01..TG-33](Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md) describe the reviewed deployed behavior. [THINKING research](Docs/02-engineering/telegram-triage-noissue_thinking-research_261015_v1.0.0.md) is a proposal; [listener operations](listener/README.md) covers runtime commands.
 
 Documentation update v1.0.0 — 2026-10-15 21:12 (Asia/Saigon), owner AlexChu: add canonical triage entry; no runtime changes.
+
+Documentation update v1.1.0 — 2026-12-28 15:21 (Asia/Saigon), owner AlexChu. Added the Nexora Community bot handoff link.
