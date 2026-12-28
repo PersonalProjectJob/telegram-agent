@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Nexora Community drafts on schedule
+
+[Timer]
+OnCalendar=*-*-* 00,02,04,06,09,10,13,14,17,18,21,22:01:00 Asia/Ho_Chi_Minh
+Persistent=false
+AccuracySec=1s
+Unit=nexora-community-draft.service
+
+[Install]
+WantedBy=timers.target

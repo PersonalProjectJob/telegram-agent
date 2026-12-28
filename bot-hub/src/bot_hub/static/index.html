@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>Bot Hub</title>
+  <title>Bot Hub — Quản lý bot</title>
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/app.css">
   <script defer src="/static/app.js"></script>
@@ -22,10 +22,13 @@
     <p id="refresh" class="refresh"></p>
     <p id="announce" class="sr" role="status"></p>
     <div class="actions">
+      <button id="admin-open" type="button" class="btn" hidden>Quản trị</button>
       <button id="report-open" type="button" class="btn primary" hidden>Báo cáo ngày</button>
       <button id="logout" type="button" class="btn" hidden>Đăng xuất</button>
     </div>
   </header>
+
+  <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
 
   <form id="login" class="login card" method="post" action="/api/login" hidden>
     <h2>Đăng nhập</h2>
@@ -66,8 +69,23 @@
     <aside id="detail" class="detail" aria-label="Chi tiết bot" hidden>
       <button id="back" type="button" class="btn back">‹ Danh sách bot</button>
       <div id="detail-body"></div>
+      <div id="tab-panel" class="tab-panel" hidden></div>
     </aside>
   </main>
+
+  <section id="admin-view" class="admin-view" aria-label="Quản trị hệ thống" hidden>
+    <div class="admin-head">
+      <button id="admin-back" type="button" class="btn">‹ Quay lại Bot Hub</button>
+      <h2>Quản trị &amp; Cài đặt hệ thống</h2>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Mục quản trị">
+      <button type="button" role="tab" class="tab" data-admin-tab="health" aria-selected="true">Hệ thống &amp; Khẩn cấp</button>
+      <button type="button" role="tab" class="tab" data-admin-tab="schedules" aria-selected="false">Lịch chạy (Timers)</button>
+      <button type="button" role="tab" class="tab" data-admin-tab="audit" aria-selected="false">Nhật ký thao tác</button>
+      <button type="button" role="tab" class="tab" data-admin-tab="password" aria-selected="false">Đổi mật khẩu</button>
+    </div>
+    <div id="admin-panel" class="tab-panel"></div>
+  </section>
 
   <dialog id="report" aria-labelledby="report-title">
     <h2 id="report-title">Báo cáo ngày</h2>
@@ -76,6 +94,84 @@
       <span id="copy-state" role="status"></span>
       <button id="report-copy" type="button" class="btn primary">Sao chép</button>
       <button id="report-close" type="button" class="btn">Đóng</button>
+    </div>
+  </dialog>
+
+  <dialog id="persona-dialog" aria-labelledby="persona-dialog-title">
+    <form id="persona-form" class="modal-form" novalidate>
+      <h2 id="persona-dialog-title">Thêm Persona</h2>
+      <div class="modal-grid">
+        <div class="field">
+          <label for="pf-dna">Mã DNA *</label>
+          <input id="pf-dna" name="dna" type="text" maxlength="40" required>
+        </div>
+        <div class="field">
+          <label for="pf-display-name">Tên hiển thị *</label>
+          <input id="pf-display-name" name="display_name" type="text" maxlength="80" required>
+        </div>
+        <div class="field">
+          <label for="pf-email">Email tài khoản *</label>
+          <input id="pf-email" name="email" type="email" maxlength="160" required>
+        </div>
+        <div class="field">
+          <label for="pf-type">Loại tài khoản *</label>
+          <select id="pf-type" name="type">
+            <option value="Personal">Personal</option>
+            <option value="Business">Business</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="pf-handle">Page handle</label>
+          <input id="pf-handle" name="page_handle" type="text" maxlength="60" placeholder="vd: nexora.ngoc">
+        </div>
+        <div class="field">
+          <label for="pf-activation">Trạng thái kích hoạt</label>
+          <select id="pf-activation" name="activation">
+            <option value="verified_on_prod">verified_on_prod</option>
+            <option value="pilot">pilot</option>
+            <option value="pending">pending</option>
+            <option value="disabled">disabled</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="pf-disclosure">Identity disclosure</label>
+          <select id="pf-disclosure" name="identity_disclosure">
+            <option value="verified_in_profile_or_page">verified_in_profile_or_page</option>
+            <option value="needs_recheck">needs_recheck</option>
+            <option value="pending">pending</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="pf-former">Tên hiển thị cũ (cách nhau dấu phẩy)</label>
+          <input id="pf-former" name="former_display_names" type="text" placeholder="Mai, Lan">
+        </div>
+      </div>
+      <div class="field">
+        <label for="pf-motivation">Động cơ (motivation) *</label>
+        <textarea id="pf-motivation" name="motivation" rows="2" maxlength="600" required></textarea>
+      </div>
+      <div class="field">
+        <label for="pf-voice">Giọng viết (voice) *</label>
+        <textarea id="pf-voice" name="voice" rows="2" maxlength="600" required></textarea>
+      </div>
+      <div class="field">
+        <label for="pf-skip">Khi bỏ lượt (when_to_skip) *</label>
+        <textarea id="pf-skip" name="when_to_skip" rows="2" maxlength="600" required></textarea>
+      </div>
+      <p id="persona-error" class="error-text" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="persona-cancel" type="button" class="btn">Huỷ</button>
+        <button id="persona-save" type="submit" class="btn primary">Lưu Persona</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">Xác nhận</h2>
+    <p id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button id="confirm-cancel" type="button" class="btn">Huỷ</button>
+      <button id="confirm-ok" type="button" class="btn primary">Xác nhận</button>
     </div>
   </dialog>
 </body>

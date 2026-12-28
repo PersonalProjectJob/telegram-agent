@@ -1,7 +1,8 @@
 """Read pages in a real Firefox window, driven through the standard WebDriver protocol.
 
-The window opens on a private virtual screen (Xvfb), with an empty temporary profile: it never
-touches the desktop, the cookies or the logins of the person using the machine. The browser follows
+The window opens on a private virtual screen (Xvfb), or on the desktop when asked. Either way it has
+an empty temporary profile: it never touches the open browser, the cookies or the logins of the
+person using the machine. The browser follows
 the same rules as the HTTP client: robots.txt, pauses per host, and a stop when a site refuses.
 """
 import json
@@ -46,11 +47,13 @@ class BrowserUnavailable(Blocked):
 class Browser(Client):
     """A Client whose page() is read by Firefox. robots.txt and public APIs stay plain HTTP."""
 
-    def __init__(self, *args, settle=1.0, **options):
+    def __init__(self, *args, settle=1.0, desktop=False, **options):
         super().__init__(*args, **options)
+        self.desktop = desktop  # show the window to the person logged in on this machine
         self.settle, self.process, self.folder, self.base = settle, None, None, ''
         self.window = threading.RLock()  # one window, used by one source at a time
         self.texts, self.version, self.problem = {}, '', ''
+        self.official = {}  # merchant pages already read in this run, shared by the sources
 
     def _call(self, method, path, body=None, timeout=60):
         data = None if body is None else json.dumps(body).encode()
@@ -81,7 +84,8 @@ class Browser(Client):
                 raise
 
     def start(self):
-        missing = [name for name in ('xvfb-run', 'geckodriver') if not shutil.which(name)]
+        needed = ('geckodriver',) if self.desktop else ('xvfb-run', 'geckodriver')
+        missing = [name for name in needed if not shutil.which(name)]
         if missing:
             raise BrowserUnavailable(f'browser: {", ".join(missing)} not installed')
         with socket.socket() as probe:
@@ -89,14 +93,23 @@ class Browser(Client):
             port = probe.getsockname()[1]
         env = {key: value for key, value in os.environ.items()
                if key not in ('WAYLAND_DISPLAY', 'DISPLAY', 'XAUTHORITY')}
+        if self.desktop:
+            runtime = Path(f'/run/user/{os.getuid()}')
+            screens = sorted(item.name for item in runtime.glob('wayland-*') if item.is_socket())
+            if not screens:
+                raise BrowserUnavailable('browser: nobody is logged in to the desktop of this machine')
+            env |= {'XDG_RUNTIME_DIR': str(runtime), 'WAYLAND_DISPLAY': screens[0], 'MOZ_ENABLE_WAYLAND': '1'}
+        else:
+            env |= {'MOZ_ENABLE_WAYLAND': '0', 'DISABLE_WAYLAND': '1'}
         # Ubuntu's Firefox is a snap: it cannot read a display key kept in /tmp, and it picks
         # Wayland (the real desktop) unless DISABLE_WAYLAND is set.
         shared = Path.home() / 'snap/firefox/common'
         self.folder = tempfile.mkdtemp(prefix='deals-', dir=shared if shared.is_dir() else None)
+        screen = [] if self.desktop else [
+            'xvfb-run', '-a', '-f', self.folder + '/xauth', '-s', '-screen 0 1366x900x24 -nolisten tcp']
         self.process = subprocess.Popen(
-            ['xvfb-run', '-a', '-f', self.folder + '/xauth', '-s', '-screen 0 1366x900x24 -nolisten tcp',
-             'geckodriver', '--host', '127.0.0.1', '--port', str(port)],
-            env=env | {'MOZ_ENABLE_WAYLAND': '0', 'DISABLE_WAYLAND': '1'}, start_new_session=True,
+            [*screen, 'geckodriver', '--host', '127.0.0.1', '--port', str(port)],
+            env=env, start_new_session=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.base = f'http://127.0.0.1:{port}'
         try:
@@ -180,6 +193,16 @@ class Browser(Client):
             raise FetchError(f'{host}: HTTP {seen["status"]}')
         self.texts[url] = seen['text']
         return seen['html']
+
+    def visit(self, url):
+        """Final address, visible text and offer-page links of a merchant's page."""
+        with self.window:
+            self.page(url)
+            links = self.run_script(
+                "return [...document.querySelectorAll('a[href]')].filter(item => /^(coupons?|promo(tion)?s?"
+                "( codes?)?|offers?|deals?|special offers?|current offers?|sales?( & offers)?)$/i"
+                ".test(item.innerText.trim())).map(item => item.href)")
+            return self.run_script('return location.href'), self.texts[url], links
 
     def popup(self, url, start):
         """Text of the dialog that a page opens by itself for this address, or ''."""

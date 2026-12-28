@@ -7,7 +7,7 @@ from .export import write_json
 from .sources import utc_now
 
 BOT = {'schema': 1, 'id': 'nexora-deals', 'name': 'Nexora Deals',
-       'description': 'Crawl deals, coupons và grand opening tại Mỹ, xuất file import cho Nexora Admin.',
+       'description': 'Crawl deals, coupons (Mỹ & Việt Nam) và grand opening tại Mỹ, xuất file import cho Nexora Admin.',
        'schedule': 'Hằng ngày 06:00', 'stale_after_hours': 26,
        'unit': 'nexora-deals.timer', 'unit_scope': 'user'}
 
