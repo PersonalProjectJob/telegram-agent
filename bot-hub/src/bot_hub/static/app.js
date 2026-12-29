@@ -56,6 +56,14 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
+/** The logo of the vendor, or of the maker of the model: agy also runs models of Claude and OpenAI. */
+function vendorLogo(vendor, model = '') {
+  const maker = vendor === 'agy' && /^(gemini|claude|gpt)/.exec(model)?.[1];
+  const name = { gemini: 'gemini', claude: 'claude', gpt: 'openai' }[maker]
+    || { codex: 'openai', claude: 'claude', agy: 'antigravity', deepseek: 'deepseek' }[vendor];
+  return el('img', { class: 'vendor-logo', src: `/static/vendor-${name}.svg`, alt: '', width: '20', height: '20', 'data-logo': name });
+}
+
 function morph(current, next) {
   const keyed = new Map();
   for (const node of current.children) if (node.dataset.key) keyed.set(node.dataset.key, node);

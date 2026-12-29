@@ -38,11 +38,6 @@ const BotModels = (() => {
     render();
   }
 
-  const icons={codex:'openai',claude:'claude',agy:'antigravity',deepseek:'deepseek'};
-  function icon(vendor) {
-    const drawn=$('vendor-icons').content.querySelector('[data-vendor="'+icons[vendor]+'"]');
-    return el('span',{class:'model-icon','aria-hidden':'true'},drawn ? drawn.cloneNode(true) : names[vendor][0]);
-  }
   const fold=value=>value.normalize('NFD').replace(/\p{M}/gu,'').replace(/đ/gi,'d').toLowerCase();
   const slotOf=(task,index)=>$('model-panel').querySelector('[data-slot="'+task.id+'/'+index+'"]');
 
@@ -101,7 +96,7 @@ const BotModels = (() => {
       const had=rail.contains(document.activeElement);
       rail.replaceChildren(...['',...vendors].map(name=>{
         const node=el('button',{type:'button',class:'model-vendor',value:name,title:name && names[name],'aria-label':name && names[name],
-          'aria-pressed':String(name===current),tabindex:name===current?'0':'-1'},name?icon(name):'Tất cả');
+          'aria-pressed':String(name===current),tabindex:name===current?'0':'-1'},name?vendorLogo(name):'Tất cả');
         node.addEventListener('click',()=>{ vendor=name; search.value=''; paint(); list.scrollTop=0; });
         return node;
       }));
@@ -122,7 +117,7 @@ const BotModels = (() => {
         if (row.empty) return el('div',{id:'model-option-'+i,class:'model-option',role:'option'},el('span',{class:'model-name'},index?'Không có dự phòng':'Không dùng model'));
         const off=blocked(row.vendor);
         const note=off?'Không tìm được web':!linked().includes(row.vendor)?'Chưa kết nối':!vendor || words.length?names[row.vendor]:'';
-        return el('div',{id:'model-option-'+i,class:'model-option',role:'option','aria-disabled':off && 'true'},icon(row.vendor),
+        return el('div',{id:'model-option-'+i,class:'model-option',role:'option','aria-disabled':off && 'true'},vendorLogo(row.vendor,row.model),
           el('span',{class:'model-name'},row.typed?'Dùng ID “'+row.model+'”':row.model || 'Mặc định của hãng'),note && el('small',null,note));
       }));
       const away=data.vendors.filter(v=>v.state!=='on').map(v=>names[v.id]);
@@ -263,7 +258,7 @@ const BotModels = (() => {
     const node=el('button',{type:'button',class:'btn model-slot','data-slot':task.id+'/'+index,
       'aria-haspopup':'dialog','aria-expanded':String(picker?.slot===task.id+'/'+index),
       'aria-label':[task.title,slots[index],ref?ref.model+' '+label(ref):'chưa chọn'].join(' · ')},
-      el('span',{class:'model-mark','aria-hidden':'true'},ref?icon(ref.vendor):'+'),el('span',{class:'model-face'},face));
+      el('span',{class:'model-mark','aria-hidden':'true'},ref?vendorLogo(ref.vendor,ref.model):'+'),el('span',{class:'model-face'},face));
     node.disabled=busy || blocked;
     node.addEventListener('click',()=>picker?.slot===task.id+'/'+index ? picker.close(true) : pick(task,index));
     return el('div',{class:'model-field'},text(slots[index]),node);

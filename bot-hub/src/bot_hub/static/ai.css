@@ -102,8 +102,9 @@
 .model-foot { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:flex-end; }
 .model-results { display:grid; gap:4px; margin-right:auto; min-width:0; overflow-wrap:anywhere; font-size:var(--t-xs); }
 .model-results .error-text { margin:0; font-size:inherit; }
-.model-icon { flex:none; display:inline-grid; place-items:center; width:20px; height:20px; font-size:var(--t-xs); font-weight:700; }
-.model-icon svg { width:18px; height:18px; fill:currentColor; stroke:none; }
+.vendor-logo { flex:none; display:block; width:20px; height:20px; }
+:root[data-theme="dark"] .vendor-logo[data-logo="openai"] { filter:invert(1); } /* the only one drawn in black */
+.agent-who { display:flex; align-items:center; gap:12px; min-width:0; }
 /* The height stays the same whatever is listed, so nothing jumps under the pointer. */
 .model-pop { position:fixed; inset:auto; margin:0; width:min(30rem,calc(100vw - 16px)); max-height:calc(100dvh - 16px); padding:var(--sp-2); border:1px solid var(--rim); border-radius:20px; background:var(--overlay); color:var(--fg); box-shadow:0 18px 60px var(--shadow); backdrop-filter:blur(24px); overflow:hidden; }
 .model-pop:popover-open { display:grid; grid-template:auto minmax(0,min(19rem,50vh)) auto / auto minmax(0,1fr); gap:var(--sp-2); }
