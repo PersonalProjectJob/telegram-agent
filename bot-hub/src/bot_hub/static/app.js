@@ -1459,12 +1459,14 @@ function renderAdminView() {
     } else btn.removeAttribute('aria-current');
   }
   if (!open) $('admin-panel').replaceChildren();
+  if (state.admin !== 'ai') BotAgents.clear();
   renderNavigation();
 }
 
 function loadAdminTab() {
   if (!overview) return;
   renderAdminView();
+  if (state.admin === 'ai') BotAgents.load();
   if (BotAI.tabs.includes(state.admin)) BotAI.load();
   else if (state.admin === 'health') loadAdminHealth();
   else if (state.admin === 'schedules') loadAdminSchedules();
@@ -1500,6 +1502,7 @@ function setFailed(value) {
 }
 
 function showLogin() {
+  BotAgents.clear();
   BotAI.clear();
   clearTimeout(timer);
   sequence += 1;
@@ -1751,6 +1754,7 @@ $('sidebar').addEventListener('click', event => {
 $('reload').addEventListener('click', async () => {
   $('reload').disabled = true;
   try {
+    if (state.admin === 'ai') BotAgents.load(true);
     if (BotAI.tabs.includes(state.admin)) await BotAI.load();
     else if (state.admin === 'health') await loadAdminHealth();
     else if (state.admin === 'audit') await loadAdminAudit();

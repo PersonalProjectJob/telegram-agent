@@ -8,6 +8,8 @@ RequiresMountsFor=/data
 [Service]
 WorkingDirectory=/data/repos/nexora-bot-hub/bot-hub
 Environment=PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src
+# The Agent CLIs of scripts/install-agents.sh come first.
+Environment=PATH=%h/.local/share/bot-agents/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/python3 -m bot_hub --config /data/repos/nexora-bot-hub/config/config.json
 # Restart covers a Tailscale address that is not up yet. Exit 2 is a refused config: do not loop.
 Restart=on-failure
