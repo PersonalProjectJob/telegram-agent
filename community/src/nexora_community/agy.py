@@ -231,8 +231,12 @@ def _invoke(prompt, stop, choice, attempt, deadline):
                 try:
                     stdout, stderr = proc.communicate(stdin or None, timeout=0.5)
                     break
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as waiting:
                     stdin = ""  # Python keeps what is left of it and refuses to be given it again.
+                    # A signed-out agy waits 60 s for someone to log in, which would leave the fallback no time.
+                    if b"Waiting for authentication" in (waiting.stderr or b""):
+                        stop_process(proc)
+                        raise RuntimeError("auth")
                     if stop.is_set() or time.monotonic() >= deadline:
                         stop_process(proc)
                         raise RuntimeError("guard_stop" if stop.is_set() else "timeout")
