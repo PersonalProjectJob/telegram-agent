@@ -65,7 +65,7 @@ VENDORS = (
            ("auth", "logout"), ("claude.ai", "claude.com")),
     Vendor("agy", "Antigravity (agy)", "Community · Deals", ("agy",), ("login", "--no-browser"), ("login", "--status"),
            ("logout",), ("accounts.google.com",)),
-    Vendor("deepseek", "DeepSeek", "Community", (), (), (), (), (), key=True),
+    Vendor("deepseek", "DeepSeek", "Community · Deals", (), (), (), (), (), key=True),
 )
 
 

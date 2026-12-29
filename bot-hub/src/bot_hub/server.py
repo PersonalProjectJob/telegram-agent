@@ -37,6 +37,9 @@ ASSETS = {
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/static/icon.svg": ("icon.svg", "image/svg+xml"),
+    # The vendors' own logos, from @lobehub/icons-static-svg 1.107.0 (MIT).
+    **{f"/static/vendor-{name}.svg": (f"vendor-{name}.svg", "image/svg+xml")
+       for name in ("openai", "claude", "antigravity", "gemini", "deepseek")},
 }
 SECURITY_HEADERS = (
     ("Content-Security-Policy",

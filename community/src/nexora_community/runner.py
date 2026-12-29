@@ -115,10 +115,26 @@ def keep_session(context, profile, before: str | None) -> None:
 def session_context(browser, profile, **options):
     before = auth_tokens(read_json(profile))
     with browser.new_context(storage_state=str(profile), **options) as context:
+        context.on("page", close_promo)
         try:
             yield context
         finally:
             keep_session(context, profile, before)
+
+
+def close_promo(page) -> None:
+    """Nexora covers the page with a Lucky Wheel offer: answer "Later" whenever it blocks an action, never spin."""
+    page.add_locator_handler(
+        page.get_by_role("dialog").filter(has_text="Lucky Wheel"),
+        lambda offer: offer.get_by_role("button", name="Later", exact=True).click(timeout=4000))
+
+
+def verify_identity(page, account: dict) -> None:
+    """The sidebar names the signed-in profile, for Business and Personal alike."""
+    shown = page.get_by_role("complementary").first.locator("strong").first.text_content(timeout=5000)
+    names = [account["display_name"], account.get("full_name"), *account.get("former_display_names", [])]
+    if (shown or "").strip().casefold() not in {name.casefold() for name in names if name}:
+        raise RuntimeError("unexpected_identity")
 
 
 def feed(page, account: dict):
@@ -129,10 +145,8 @@ def feed(page, account: dict):
     if sign_in.is_visible():
         raise SessionExpired()
     button.click(timeout=9000)
-    page.get_by_role("heading", name="Recent posts", exact=True).wait_for(timeout=10000)
-    side = page.get_by_role("complementary").first.inner_text(timeout=5000)
-    if account["type"] == "Personal" and (account["display_name"] not in side or account["staff_id"] not in side):
-        raise RuntimeError("unexpected_identity")
+    page.get_by_role("button", name="Recent posts", exact=True).wait_for(timeout=10000)
+    verify_identity(page, account)
     region = page.get_by_role("region", name="Feed", exact=True)
     region.get_by_role("article").first.wait_for(timeout=10000)
     return region

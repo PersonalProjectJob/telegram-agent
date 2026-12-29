@@ -13,7 +13,7 @@ from .timeutil import iso
 
 BATCH_FILE = re.compile(r"^Nexora_[A-Za-z0-9_-]+\.(json|csv)$")
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
-ALLOWED_VENDORS = ("codex", "claude", "agy")
+ALLOWED_VENDORS = ("codex", "claude", "agy", "deepseek")
 
 POLICY_DEFAULTS = (
     ("target_per_source", 20, "Số offer mục tiêu mỗi nguồn (không phải quota)"),

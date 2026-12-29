@@ -72,6 +72,7 @@ def _refusal(response) -> LoginFailed:
 def login(page, account: dict, password: str, profile, verify) -> None:
     """Replaces the saved session only after `verify` has seen the right persona."""
     route = prod.account_route(account)
+    prod.close_promo(page)
     try:
         page.goto(prod.ORIGIN + "/login?returnPath=" + route.replace("/", "%2F"),
                   wait_until="domcontentloaded", timeout=15000)
@@ -100,7 +101,7 @@ def login(page, account: dict, password: str, profile, verify) -> None:
     except PlaywrightError:  # its text may quote what was typed
         raise LoginFailed("unavailable") from None
     except RuntimeError as error:
-        if str(error) in {"unexpected_identity", "unexpected_business_identity"}:
+        if str(error) == "unexpected_identity":
             raise LoginFailed("wrong_identity") from None
         raise
     prod.SESSIONS.mkdir(mode=0o700, exist_ok=True)
@@ -141,7 +142,7 @@ def run(account: dict, keep: bool) -> int:
         with prod.sync_playwright() as play:
             browser = play.chromium.launch(headless=True, timeout=10000)
             with browser.new_context(service_workers="block") as context:
-                login(context.new_page(), account, password, rotation.session(account), rotation.feed_for)
+                login(context.new_page(), account, password, rotation.session(account), prod.feed)
     except LoginFailed as error:
         prod.emit("login_failed", code=error.code, reason=str(error))
         return 1

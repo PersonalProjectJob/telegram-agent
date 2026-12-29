@@ -111,7 +111,7 @@ const BotAgents = (() => {
         node.setAttribute('aria-label',node.textContent+' '+vendor.label);
       }
       return el('div',{class:'agent-row'},
-        el('div',{class:'ai-block'},el('strong',null,vendor.label),text(vendor.used_by?'Dùng cho '+vendor.used_by:'Chưa có bot nào dùng')),
+        el('div',{class:'agent-who'},vendorLogo(vendor.id),el('div',{class:'ai-block'},el('strong',null,vendor.label),text(vendor.used_by?'Dùng cho '+vendor.used_by:'Chưa có bot nào dùng'))),
         el('span',{class:'ai-pill '+(busy?'warn':tone)},busy?'Đang kết nối':label),
         text([vendor.account,vendor.method,vendor.outdated && 'CLI bản cũ, chưa đăng nhập được từ Bot Hub'].filter(Boolean).join(' · ')),
         el('div',{class:'agent-actions'},...actions));

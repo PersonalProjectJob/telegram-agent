@@ -45,7 +45,7 @@ RetailMeNot và DontPayFull chỉ để tìm offer: offer phải hiện lại tr
 
 Trụ sở lấy từ Wikidata, toạ độ từ US Census. Không có địa chỉ đường phố thì dùng tâm thành phố và ghi `city_centroid` trong bằng chứng. Không tìm được trụ sở Mỹ thì loại offer.
 
-## Agent OAuth (tuỳ chọn)
+## Agent (tuỳ chọn)
 
 Dùng để tìm Grand Opening và trụ sở còn thiếu. `<data>/agent.json` (chọn model trong Bot Hub, trang **AI & Provider**), thử lần lượt theo thứ tự:
 
@@ -53,7 +53,7 @@ Dùng để tìm Grand Opening và trụ sở còn thiếu. `<data>/agent.json` 
 {"timeout_seconds": 900, "total_seconds": 2400, "vendors": [{"vendor": "codex", "model": "", "effort": ""}, {"vendor": "claude"}, {"vendor": "agy"}]}
 ```
 
-Đăng nhập một lần bằng đúng user chạy bot: `codex login --device-auth`, `claude auth login` hoặc `agy`. CLI chỉ nhận các biến môi trường cần để khởi động; API key và secret khác bị loại nên luôn dùng tài khoản OAuth. `total_seconds` là trần cho cả lượt. Codex và Claude bị giới hạn ở quyền tìm web; với `agy` chỉ có `--mode plan --sandbox` và chưa xác minh được giới hạn tương đương, nên ưu tiên Codex hoặc Claude. Mọi trích dẫn đều được code mở lại trang nguồn để đối chiếu, không khớp là loại; offer được đăng bằng nguyên câu trên trang. Chưa đăng nhập thì phần deals vẫn chạy bình thường.
+Đăng nhập một lần bằng đúng user chạy bot: `codex login --device-auth`, `claude auth login` hoặc `agy`. CLI chỉ nhận các biến môi trường cần để khởi động; API key và secret khác bị loại nên luôn dùng tài khoản OAuth. Riêng `deepseek` dùng khóa API đã lưu trong Bot Hub và công cụ tìm web của DeepSeek, trả tiền theo lượng dùng. `total_seconds` là trần cho cả lượt. Codex và Claude bị giới hạn ở quyền tìm web; với `agy` chỉ có `--mode plan --sandbox` và chưa xác minh được giới hạn tương đương, nên ưu tiên Codex hoặc Claude. Mọi trích dẫn đều được code mở lại trang nguồn để đối chiếu, không khớp là loại; offer được đăng bằng nguyên câu trên trang. Chưa đăng nhập thì phần deals vẫn chạy bình thường.
 
 ## Chạy hằng ngày
 
