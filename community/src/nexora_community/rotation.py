@@ -81,35 +81,15 @@ def authors(account):
 def name_pattern(values):
     return re.compile(r"^(?:" + "|".join(re.escape(value) for value in values) + r")$", re.I)
 
-def verify_business_identity(page, account):
-    side = page.get_by_role("complementary").first.inner_text(timeout=5000)
-    match = re.search(r"CURRENT SALON\s*\n([^\n]+)", side, re.I)
-    if not match or match[1].strip().casefold() not in {a.casefold() for a in authors(account)}:
-        raise RuntimeError("unexpected_business_identity")
-
-def feed_for(page, account):
-    # Personal profile and Community may use different labels for the same staff record.
-    identity = dict(account, display_name=account["staff_id"]) if account["type"] == "Personal" else account
-    region = prod.feed(page, identity)
-    if account["type"] == "Business":
-        verify_business_identity(page, account)
-    return region
-
 def publish_region(page, account, post_id):
     if not post_id:
-        return feed_for(page, account)
+        return prod.feed(page, account)
     expected_url = prod.ORIGIN + prod.account_route(account) + "/posts/" + post_id
     if page.url != expected_url:
         raise RuntimeError("unexpected_post_route")
     region = page.locator("body")
     region.locator(f'{POST_LINK}[href="/community/posts/{post_id}"]').first.wait_for(timeout=10000)
-    if account["type"] == "Business":
-        verify_business_identity(page, account)
-    else:
-        sidebar = page.get_by_role("complementary").first
-        if not re.search(r"\bStaff ID:\s*" + re.escape(account["staff_id"]) + r"\b",
-                         sidebar.inner_text(timeout=5000), re.I):
-            raise RuntimeError("unexpected_identity")
+    prod.verify_identity(page, account)
     return region
 
 @contextmanager
@@ -143,7 +123,7 @@ def renew_session(slot, account, browser):
     """Sign in again with the saved password, or raise SessionExpired with what the operator must do."""
     guard(60)
     try:
-        renewed = signin.renew(browser, account, session(account), feed_for)
+        renewed = signin.renew(browser, account, session(account), prod.feed)
     except signin.LoginFailed as error:
         raise prod.SessionExpired(f"Tự đăng nhập lại không được: {error}") from None
     if not renewed:
@@ -1019,7 +999,7 @@ def process_batch(path, state, accounts, roster, deadline, dry_run, recent):
                 if time.monotonic() + 95 >= deadline:
                     raise SourcePause("Nexora stage deadline")
                 def capture_followup():
-                    return conversation.capture_reply(account, browser, session(account), feed_for,
+                    return conversation.capture_reply(account, browser, session(account), prod.feed,
                                                       handled, known_authors,
                                                       lambda title, post_id: not comments_disabled(title, post_id)
                                                       and not target_keys(title, post_id) & (used | reply_cooldown),
