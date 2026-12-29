@@ -76,7 +76,13 @@ node --check bot-hub/src/bot_hub/static/app.js
 
 ## Tài khoản Agent
 
-Trang **AI & Provider** có mục **Tài khoản Agent** để đăng nhập Codex, Claude và Antigravity (agy) ngay trên máy chủ Bot Hub. Mục này chỉ cần `management.enabled`, không cần Listener. CLI phải được cài sẵn và Hub phải chạy cùng user với bot.
+Trang **AI & Provider** có mục **Tài khoản Agent** để đăng nhập Codex, Claude và Antigravity (agy) ngay trên máy chủ Bot Hub. Mục này chỉ cần `management.enabled`, không cần Listener. Hub phải chạy cùng user với bot. Cài đủ ba CLI, cùng phiên bản với Listener, bằng user đó và không cần root:
+
+```sh
+bash bot-hub/scripts/install-agents.sh
+```
+
+CLI nằm trong `~/.local/share/bot-agents/bin`. `bot-hub.service` và `nexora-deals.service` đã đặt thư mục này đầu `PATH`. Community vẫn dùng `agy` tìm thấy theo `PATH` của user hoặc `NEXORA_AGY_CLI`. Khi đăng nhập lại agy từ Hub, hãy kiểm tra Community đọc được đăng nhập mới.
 
 1. Bấm **Kết nối**, nhập mật khẩu quản trị nếu Hub có `password_file`.
 2. Mở trang đăng nhập. Codex hiện mã để nhập trên trang của hãng. Claude và agy trả một mã để dán lại vào Hub. Phiên hết hạn sau 15 phút.

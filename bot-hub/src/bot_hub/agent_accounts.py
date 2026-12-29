@@ -27,6 +27,9 @@ OUTPUT = 64 * 1024
 KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY")
 
+# The versions are pinned by scripts/install-agents.sh.
+PINNED = {"DISABLE_UPDATES": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
+
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))|[\x00-\x08\x0b-\x1f\x7f]")
 _LINK = re.compile(r"https://([\w.-]+)(?=[/?#\s])[^\s\"'<>]*(?=\s)")  # complete: something follows it
 _CODE = re.compile(r"\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b")
@@ -118,11 +121,11 @@ class Launcher:
         return ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect", "--unit=" + unit,
                 f"--property=RuntimeMaxSec={limit}", "--property=UMask=0077",
                 "--property=UnsetEnvironment=" + " ".join(KEYS),
-                *(f"--setenv={key}={value}" for key, value in {"PATH": self.path, **extra}.items()), "--", *command]
+                *(f"--setenv={key}={value}" for key, value in {"PATH": self.path, **PINNED, **extra}.items()), "--", *command]
 
     def start(self, command: list[str], extra: dict, limit: int, unit: str) -> subprocess.Popen:
         env = {key: value for key, value in os.environ.items() if key.upper() not in KEYS}
-        env.update(extra, PATH=self.path)
+        env.update({**PINNED, **extra}, PATH=self.path)
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         return subprocess.Popen(self.argv(command, extra, limit, unit), env=env, cwd=Path.home(), bufsize=0,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)

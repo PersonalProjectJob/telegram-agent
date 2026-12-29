@@ -7,7 +7,7 @@ RequiresMountsFor=/data
 Type=oneshot
 WorkingDirectory=/data/repos/nexora-bot-hub/deals
 Environment=PYTHONPATH=/data/repos/nexora-bot-hub/deals/src
-Environment=PATH=/usr/local/bin:/usr/bin:/bin:/snap/bin
+Environment=PATH=%h/.local/share/bot-agents/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
 ExecStart=/usr/bin/python3 -m nexora_deals --data /data/repos/nexora-bot-hub/data/deals daily --activity /data/repos/nexora-bot-hub/data/bot-activity
 TimeoutStartSec=5400
 UMask=0077
