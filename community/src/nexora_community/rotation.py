@@ -84,11 +84,11 @@ def name_pattern(values):
 def publish_region(page, account, post_id):
     if not post_id:
         return prod.feed(page, account)
-    expected_url = prod.ORIGIN + prod.account_route(account) + "/posts/" + post_id
+    expected_url = prod.ORIGIN + conversation.post_path(post_id)
     if page.url != expected_url:
         raise RuntimeError("unexpected_post_route")
     region = page.locator("body")
-    region.locator(f'{POST_LINK}[href="/community/posts/{post_id}"]').first.wait_for(timeout=10000)
+    region.locator(f'{POST_LINK}[href="{conversation.post_path(post_id)}"]').first.wait_for(timeout=10000)
     prod.verify_identity(page, account)
     return region
 
@@ -115,7 +115,7 @@ def browser_feed(account, browser=None, post_id=None):
         if post_id:
             if conversation.uuid_text(post_id) != post_id:
                 raise ValueError("invalid_post_id")
-            route += "/posts/" + post_id
+            route = conversation.post_path(post_id)
         page.goto(prod.ORIGIN + route, wait_until="domcontentloaded", timeout=15000)
         yield page, publish_region(page, account, post_id)
 
@@ -304,7 +304,7 @@ def target_wait_reason(state, account, recent):
         return f"Bài đã có DNA tương tác trong {limit // 60} phút gần đây"
     return None
 
-POST_LINK = 'a[aria-label^="Open post by "][href^="/community/posts/"]'
+POST_LINK = 'a[aria-label^="Open post by "][href^="/p/"]'
 LIKE_OFF = 'button[title="Like"][aria-pressed="false"]:not([data-comment-id] *)'
 LIKE_ON = 'button[title="Remove like"][aria-pressed="true"]:not([data-comment-id] *)'
 
@@ -313,9 +313,8 @@ def social_snapshot(card):
     link = card.locator(POST_LINK)
     if link.count() != 1:
         return None
-    href = link.get_attribute("href")
-    post_id = conversation.uuid_text(href.rsplit("/", 1)[-1])
-    if not post_id or href != f"/community/posts/{post_id}":
+    post_id = conversation.linked_post(link.get_attribute("href"))
+    if not post_id:
         return None
     author = link.get_attribute("aria-label").removeprefix("Open post by ").strip()
     heading = card.get_by_role("heading", level=3)
@@ -329,25 +328,42 @@ def social_snapshot(card):
     return None
 
 
+def load_more(feed, seen):
+    """The feed loads its next page when its end comes into view; the button is the fallback."""
+    cards = feed.get_by_role("article")
+    if cards.count() > seen:
+        return True
+    try:
+        cards.last.scroll_into_view_if_needed(timeout=5000)
+        cards.nth(seen).wait_for(timeout=4000)
+        return True
+    except PlaywrightTimeout:
+        more = feed.get_by_role("button", name="Show more posts", exact=True)
+        if not more.is_visible():
+            return False
+    try:
+        more.click(timeout=5000)
+        cards.nth(seen).wait_for(timeout=5000)
+        return True
+    except PlaywrightTimeout:
+        return False
+
+
 def find_social_post(feed, row):
     post_id = conversation.uuid_text(row.get("post_id"))
     if not post_id:
         return prod.find_post(feed, row) if not row.get("post_id") else None
     cards = feed.get_by_role("article")
-    target = cards.filter(has=feed.page.locator(f'{POST_LINK}[href="/community/posts/{post_id}"]'))
+    target = cards.filter(has=feed.page.locator(f'{POST_LINK}[href="{conversation.post_path(post_id)}"]'))
     for index in range(FEED_PAGES):
+        seen = cards.count()
         count = target.count()
         if count:
             return target if count == 1 else None
-        more = feed.get_by_role("button", name="Show more posts", exact=True)
-        if index + 1 == FEED_PAGES or not more.is_visible():
+        if index + 1 == FEED_PAGES:
             break
         guard(15)
-        before = cards.count()
-        more.click(timeout=5000)
-        try:
-            cards.nth(before).wait_for(timeout=5000)
-        except PlaywrightTimeout:
+        if not load_more(feed, seen):
             break
     return None
 
@@ -400,14 +416,10 @@ def capture(account, known_authors, excluded_titles):
                 if len(posts) == 10:
                     return posts
             inspected = len(cards)
-            more = feed.get_by_role("button", name="Show more posts", exact=True)
-            if not more.is_visible() or page_index == FEED_PAGES - 1:
+            if page_index == FEED_PAGES - 1:
                 break
             guard(20)
-            more.click(timeout=6500)
-            try:
-                articles.nth(inspected).wait_for(timeout=5000)
-            except PlaywrightTimeout:
+            if not load_more(feed, inspected):
                 break
         return posts
 
@@ -714,7 +726,11 @@ def publish(path, state, account, browser=None, recent=None):
         bound_post = (draft.get("target") or {}).get("post_id")
         if action == "post":
             page.get_by_role("region", name="Create post").get_by_role(
-                "button", name="Tips", exact=True).click(timeout=5000)
+                "button", name="What would you like to share?", exact=True).click(timeout=5000)
+            page.get_by_role("dialog", name="Create post", exact=True).get_by_role(
+                "button", name="Open more post options", exact=True).click(timeout=5000)
+            page.get_by_role("dialog", name="Add to your post", exact=True).get_by_role(
+                "button", name="Tips").click(timeout=5000)
             dialog = page.get_by_role("dialog", name="Trade tip")
             dialog.get_by_role("textbox", name="Tip title").fill(draft["title"])
             dialog.get_by_role("textbox", name="Steps or practical tips").fill(draft["text"])
