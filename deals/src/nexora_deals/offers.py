@@ -3,6 +3,7 @@ import math
 import re
 from datetime import date, datetime, timedelta, timezone
 
+from .markets import MARKETS
 from .places import STATES
 
 KEYS = ('deal_id business title description availability discount_type discount_value '
@@ -10,7 +11,11 @@ KEYS = ('deal_id business title description availability discount_type discount_
         'external_id fetched_at').split()
 BUSINESS = ('name street city state zip country longitude latitude logo_url opening_date '
             'directory_only').split()
-BENEFIT = re.compile(r'\d\s*%|\$\s*\d|\bfree\b|\bbogo\b|\bbuy (one|\d)|\bhalf (off|price)\b', re.I)
+# Longest text Nexora Admin imports; a longer one makes it refuse the row (FIELD_TOO_LONG).
+LIMITS = {'title': 150, 'description': 1000, 'availability': 200, 'discount_label': 50, 'code': 50,
+          'source_url': 500, 'source_name': 100, 'external_id': 200}
+BENEFIT = re.compile(r'\d\s*%|\$\s*\d|\bfree\b|\bbogo\b|\bbuy (one|\d)|\bhalf (off|price)\b|'
+                     r'\bmiễn phí\b|\btặng\b|\bgiảm \d|\bđi \d+ tính \d', re.I)
 
 
 def full_code(code):
@@ -23,6 +28,24 @@ CAP = re.compile(  # a cap changes what the number is worth
     r'(?:discount|savings?|\boff\b)[^.]{0,25}(?:\bmax(?:imum)?\b|up to \$)', re.I)
 
 
+def short_label(title):
+    """The benefit in at most 50 characters; "…" shows that words were left out."""
+    most = LIMITS['discount_label']
+    if len(title) <= most:
+        return title
+    parts = [part.strip() for part in re.split(r':\s+|;\s+|\s+\(|\)[:\s]*|\s+[-\u2013|]\s+', title)]
+    part = next((part for part in parts if BENEFIT.search(part) and not re.search(r'\bper \$', part)), title)
+    if len(part) > most:  # begin at the benefit, but never lose a word that limits it
+        start = re.search(r"\b(?:(?:save|extra|take|get|an?|up to|as much as|from|at least|buy|bogo|free)\s+)*"
+                          r'(?:\$\s*\d|\d+(?:\.\d+)?\s*%|buy (?:one|\d)|bogo|free\b|half (?:off|price))', part, re.I)
+        part = part[start.start():] if start else part
+        part = re.sub(r'^get (?=up to|an? )', '', part, flags=re.I)
+    if len(part) > most:
+        part = re.sub(r'(?:\s+(?:with|this|on|the|and|or|of|for|when|you|a|an|select|&|\+))+$', '',
+                      part[:most].rsplit(' ', 1)[0], flags=re.I).rstrip(' ,&+') + '\u2026'
+    return part
+
+
 def discount(title, terms=''):
     """Return (type, value, label). Anything one number would misstate stays text."""
     percents = set(re.findall(r'(\d+(?:\.\d+)?)\s*%', title))
@@ -33,32 +56,41 @@ def discount(title, terms=''):
         r'\b(?:as much as|at least|over|under|more than|less than|nearly|almost|about|around)\s+'
         r'(?:\d+(?:\.\d+)?\s*%|\$\s*[\d,.]+\s+off)|\b(?:second|2nd|third|3rd|another)\b',
         title, re.I) or CAP.search(title) or CAP.search(terms)
+    vietnamese = re.search(r'\bgiảm (?:ngay )?\d+(?:[.,]\d+)?\s*%', title, re.I) and not re.search(
+        r'\btối đa\b|\btặng\b|\bmiễn phí\b|%?\s*[-–]\s*\d+\s*%', f'{title} {terms}', re.I)
     if not vague and len(percents) == 1 and not amounts:
         value = float(next(iter(percents)))
-        if 0 < value <= 100 and re.search(r'%\s*(?:off|discount)\b', title, re.I):
+        if 0 < value <= 100 and (vietnamese or re.search(r'%\s*(?:off|discount)\b', title, re.I)):
             return 'percent', int(value) if value.is_integer() else value, ''
     if not vague and not percents and len(amounts) == 1:
         value = float(amounts[0].replace(',', ''))
         if value > 0:
             return 'amount', int(value) if value.is_integer() else value, ''
-    return 'text', '', title
+    return 'text', '', short_label(title)
 
 
 def build(offer, place, industry, logo, today):
-    kind, value, label = discount(offer['title'], ' '.join(offer['terms']))
+    country = place.get('country', 'US')
+    words = MARKETS[country]
+    if offer.get('percent'):  # the shop states it as a number of its own; "Plus" may be a product name
+        kind, value, label = 'percent', offer['percent'], ''
+    else:
+        kind, value, label = discount(offer['title'], ' '.join(offer['terms']))
     notes = [offer['title'].rstrip('.') + '.']
     notes += [term.rstrip('.') + '.' for term in offer['terms']]
     if offer['code'] and offer['code'] not in ' '.join(notes):
-        notes.append(f'Use code {offer["code"]} at checkout.')
+        notes.append(words['use_code'].format(offer['code']))
     if offer['hidden_code']:
         notes.append('Get code on source page.')
     if not offer['ends']:
-        notes.append('End date not announced by the source.')
+        notes.append(words['no_end'])
     business = {'name': offer['merchant']}
     for key in ('street', 'city', 'state', 'zip'):
         if place.get(key):
             business[key] = place[key]
-    business.update(country='US', longitude=place['longitude'], latitude=place['latitude'])
+    business['country'] = country
+    if 'longitude' in place:
+        business.update(longitude=place['longitude'], latitude=place['latitude'])
     if logo:
         business['logo_url'] = logo
     return {'deal_id': '', 'business': business, 'title': offer['title'],
@@ -88,6 +120,7 @@ def validate(row, codes, today, min_days=3, grand_opening=False):
     for key in KEYS:
         if key not in ('business', 'discount_value') and not isinstance(row[key], str):
             return [f'{key} must be a string']
+    bad += [f'{key} is longer than {most} characters' for key, most in LIMITS.items() if len(row[key]) > most]
     for key in 'title description industry starts_at source_url source_name external_id fetched_at'.split():
         if not row[key].strip():
             bad.append(f'{key} is empty')
@@ -143,9 +176,16 @@ def _location(place, grand_opening):
         if place['directory_only'] is not True or grand_opening or 'zip' not in place:
             bad.append('directory_only needs true, a verified zip and no local opening')
         return bad
-    if place.get('country') != 'US' or (
-            'state' in place and place['state'] not in STATES.values()):
+    country = place.get('country')
+    if country not in MARKETS:
+        return bad + ['country is not an open market']
+    if country == 'US' and 'state' in place and place['state'] not in STATES.values():
         bad.append('not a US location')
+    if country != 'US':
+        if not all(place.get(key) for key in ('street', 'city', 'state')):
+            bad.append('needs street, city and province')
+        if 'longitude' not in place and 'latitude' not in place:
+            return bad  # Nexora Admin looks up the address
     if not (place.get('street') and place.get('zip')) and not (place.get('city') and place.get('state')):
         bad.append('needs street and zip, or city and state')
     if grand_opening and not (place.get('street') and place.get('city') and place.get('state')):
@@ -153,6 +193,8 @@ def _location(place, grand_opening):
     lon, lat = place.get('longitude'), place.get('latitude')
     if not all(isinstance(at, (int, float)) and not isinstance(at, bool) for at in (lon, lat)):
         bad.append('coordinates must be numbers')
-    elif not (17 < lat < 72 and -180 < lon < -64):
-        bad.append('coordinates are outside the US')
+    else:
+        south, north, west, east = MARKETS[country]['box']
+        if not (south < lat < north and west < lon < east):
+            bad.append(f'coordinates are outside the {country}')
     return bad

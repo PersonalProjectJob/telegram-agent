@@ -167,11 +167,12 @@ Whole words, case-insensitive. Phrases are tried first, longest first; then sing
 | pharm | blood pressure monitor; vitamins; vitamin; supplements; prescriptions |
 | kids | baby monitor; toys; baby; diapers; stroller; lego |
 | flower | flowers; bouquet; gift basket; photo book |
-| fashion | flight jacket; tour jacket; tour jackets; apparel; clothing; jeans; hoodie; jacket; coat; t-shirt; shirts; dress; dresses; socks; pants; leggings; pajamas |
+| fashion | flight jacket; tour jacket; tour jackets; apparel; clothing; jeans; hoodie; jacket; coat; t-shirt; t-shirts; shirts; dress; dresses; socks; pants; leggings; pajamas |
 | software | antivirus; vpn; tax software; microsoft office |
 | print | business cards |
 | hair | salon services |
 | photo | portraits |
+| entertain | prime video; movie tickets; movie ticket |
 
 ## Stores open to other industries
 
@@ -179,7 +180,7 @@ A merchant listed below keeps its own industry, whatever words the title holds (
 
 | code | industries a title may choose |
 |---|---|
-| shop_other | electronics; furniture; fashion; shoes; jewelry; cosmetic; eyewear; kids; flower; pet; pharm; auto_other; shop_other |
+| shop_other | electronics; furniture; fashion; shoes; jewelry; cosmetic; eyewear; kids; flower; pet; pharm; auto_other; entertain; shop_other |
 | market | electronics; furniture; fashion; shoes; jewelry; cosmetic; eyewear; kids; flower; pet; pharm; auto_other; shop_other |
 | fashion | electronics; furniture; fashion; shoes; jewelry; cosmetic; eyewear; kids; flower; pet; pharm; auto_other; shop_other |
 | shoes | electronics; furniture; fashion; shoes; jewelry; cosmetic; eyewear; kids; flower; pet; pharm; auto_other; shop_other |
@@ -195,10 +196,10 @@ Compared after removing case, punctuation and legal suffixes.
 | code | values |
 |---|---|
 | fashion | Macy's; JCPenney; Kohl's; Nordstrom; Nordstrom Rack; Gap; Old Navy; Banana Republic; American Eagle; American Eagle Outfitters; Aerie; Men's Wearhouse; J.Crew; J.Crew Factory; Abercrombie & Fitch; Hollister; Levi's; Columbia; Columbia Sportswear; Carhartt; The North Face; Under Armour; Alo Yoga; Lands' End; L.L.Bean; Eddie Bauer; Express; Torrid; Lane Bryant; Victoria's Secret; Bloomingdale's; Dillard's; Saks Fifth Avenue; Neiman Marcus; Jos. A. Bank; Duluth Trading; Patagonia; Fanatics; Ralph Lauren; Calvin Klein; Tommy Hilfiger; Belk; Haband; Chico's; Talbots; Ann Taylor; Loft |
-| shoes | DSW; Famous Footwear; Nike; Skechers; Crocs; Foot Locker; Zappos; Coach; Kate Spade; Michael Kors; Steve Madden; Vera Bradley; Shoe Carnival; New Balance; Reebok; Cole Haan; Samsonite |
+| shoes | Joe's New Balance Outlet; DSW; Famous Footwear; Nike; Skechers; Crocs; Foot Locker; Zappos; Coach; Kate Spade; Michael Kors; Steve Madden; Vera Bradley; Shoe Carnival; New Balance; Reebok; Cole Haan; Samsonite |
 | jewelry | Kay Jewelers; Zales; Jared; Blue Nile; James Allen; Tiffany & Co.; Helzberg Diamonds; Ross-Simons |
 | cosmetic | Ulta Beauty; Ulta; Sephora; Clinique; Bath & Body Works; Estee Lauder; MAC Cosmetics; FragranceNet; Kiehl's; Dermstore; Sally Beauty; Tarte; Too Faced; e.l.f. Cosmetics |
-| electronics | Best Buy; Dell; HP; Newegg; B&H Photo Video; Apple; Anker; Bose; Microsoft; Google Store; Meta; GameStop; Micro Center; Crutchfield; Samsung; LG; Monoprice |
+| electronics | Dell Refurbished Store; Microsoft Store; Best Buy; Dell; HP; Newegg; B&H Photo Video; Apple; Anker; Bose; Microsoft; Google Store; Meta; GameStop; Micro Center; Crutchfield; Samsung; LG; Monoprice |
 | furniture | Wayfair; Ashley; Ashley HomeStore; Casper; Purple; Tempur-Pedic; Mattress Firm; Saatva; Williams Sonoma; Pottery Barn; West Elm; Crate & Barrel; Lenox; KitchenAid; Whirlpool; Overstock; Bed Bath & Beyond; Build.com; Nectar; Sleep Number; Cozy Earth; Brooklinen; HexClad |
 | flower | 1-800-Flowers; ProFlowers; FTD; Teleflora; Personalization Mall; Harry & David; Hallmark; Shutterfly; Things Remembered; UrbanStems |
 | eyewear | LensCrafters; GlassesUSA; Zenni Optical; Warby Parker; Sunglass Hut; Ray-Ban; Oakley; 1-800 Contacts |
@@ -208,14 +209,14 @@ Compared after removing case, punctuation and legal suffixes.
 | mechanic | Jiffy Lube; Valvoline; Pep Boys; Midas; Meineke |
 | auto_other | AutoZone; Advance Auto Parts; O'Reilly Auto Parts; NAPA Auto Parts |
 | tire | Discount Tire; Tire Rack; Firestone; Goodyear |
-| carrental | Hertz; Enterprise; Avis; Budget; Alamo; Turo |
+| carrental | RVshare; Hertz; Enterprise; Avis; Budget; Alamo; Turo |
 | ride | Uber; Lyft |
 | food | Uber Eats; DoorDash; Grubhub; Applebee's; Chili's; Olive Garden; Outback Steakhouse; IHOP; Denny's |
 | fastfood | McDonald's; Burger King; Wendy's; Subway; Taco Bell; Domino's; Pizza Hut; Papa Johns; KFC; Popeyes; Chipotle |
 | drink | Starbucks; Dunkin'; Keurig; Peet's Coffee |
 | homefood | HelloFresh; Hungryroot; Blue Apron; Factor; Home Chef; Omaha Steaks; Goldbelly |
 | hotel | Hotels.com; Marriott; Hilton; Hyatt; Choice Hotels; Wyndham; Best Western; Vrbo; Airbnb; IHG |
-| travel_other | Expedia; Priceline; Orbitz; Travelocity |
+| travel_other | Holland America Line; Princess Cruises; Expedia; Priceline; Orbitz; Travelocity |
 | flight | Southwest Airlines; Southwest; United Airlines; Delta Air Lines; American Airlines; JetBlue; Frontier Airlines; Alaska Airlines |
 | entertain | Cinemark; AMC Theatres; Regal Cinemas; Fandango; Peacock; Hulu; Netflix; Disney+; Paramount+; StubHub; Ticketmaster; SeatGeek; Dave & Buster's; Six Flags; Audible; Sling TV |
 | print | Vistaprint; FedEx Office; Moo; Zazzle |

@@ -1,10 +1,12 @@
 """The unattended daily run: deals, grand openings, learned addresses, activity report."""
 import json
+from collections import Counter
 from datetime import datetime, timedelta
 
 from . import crawl, export
 from .activity import Activity
 from .agent import Agent
+from .markets import MARKETS, today
 from .places import Places
 from .research import Research
 from .sources import EASTERN, utc_now
@@ -34,21 +36,41 @@ def waiting(data, today, imported):
     return sorted(name for _, name in newest.values())
 
 
-def run(data, activity_dir, client, policy, industry, sources, log):
+def run(data, activity_dir, client, policy, industry, sources, log, vietnam=()):
     note = Activity(activity_dir)
     note.write()
     try:
-        return _run(data, note, client, policy, industry, sources, log)
+        return _run(data, note, client, policy, industry, sources, log, vietnam)
     except BaseException as error:
         note.finish('failed', f'Dừng vì lỗi {type(error).__name__}')
         raise
 
 
-def _run(data, note, client, policy, industry, sources, log):
+def _together(first, second):
+    """One report of two markets; `first` keeps its batch name."""
+    both = {**first, 'accepted': first['accepted'] + second['accepted'],
+            'rejected': first['rejected'] + second['rejected'],
+            'rejected_reasons': dict(Counter(first['rejected_reasons']) + Counter(second['rejected_reasons'])),
+            'coupons': {key: count + second['coupons'][key] for key, count in first['coupons'].items()},
+            'sources': {**first['sources'], **second['sources']}, 'files': {**first['files'], **second['files']},
+            'gaps': {key: sorted({*names, *second['gaps'][key]}) for key, names in first['gaps'].items()}}
+    for key in ('unknown_expiry', 'near_expiry', 'missing_logo', 'approximate_location'):
+        both[key] = first[key] + second[key]
+    return both
+
+
+def _run(data, note, client, policy, industry, sources, log, vietnam=()):
     imported = load(data / 'imported.json', {})
     deals = crawl.Run(client, policy, industry, registry(data), imported, log=log)
     report = crawl.save(data / 'batches', 'Deals', deals.today, deals.rows, deals.evidence,
                         deals.crawl(sources), deals.rejected)
+    counts = f'{len(deals.rows)} deal'
+    if vietnam:
+        local = crawl.Run(client, policy, industry, registry(data), imported, today=today('VN'), log=log)
+        found = local.crawl(vietnam)
+        report = _together(report, crawl.save(data / 'batches', MARKETS['VN']['group'], local.today,
+                                              local.rows, local.evidence, found, local.rejected))
+        counts = f'{len(deals.rows)} deal Mỹ, {len(local.rows)} deal Việt Nam'
     settings = load(data / 'agent.json', {'vendors': []})
     agent = Agent(settings['vendors'], settings.get('timeout_seconds', 900),
                   settings.get('total_seconds', 2400), log=log)
@@ -74,9 +96,9 @@ def _run(data, note, client, policy, industry, sources, log):
             problem = str(error) or type(error).__name__
     _describe(note, report, openings, learned, agent, problem, waiting(data, deals.today, imported))
     broken = [key for key, item in report['sources'].items() if item['status'] != 'ok']
-    status = 'failed' if len(broken) == len(sources) else 'warning' if broken or problem else 'ok'
-    summary = f'{len(deals.rows)} deal và {len(openings.rows)} grand opening đạt kiểm tra'
-    if status == 'ok' and not deals.rows:
+    status = 'failed' if len(broken) == len(sources) + len(vietnam) else 'warning' if broken or problem else 'ok'
+    summary = f'{counts} và {len(openings.rows)} grand opening đạt kiểm tra'
+    if status == 'ok' and not report['accepted']:
         summary = 'Không có deal mới: các offer đọc được đã import hoặc không đạt'
     note.finish(status, summary,
                 agent.used)

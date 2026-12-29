@@ -8,7 +8,19 @@ from . import export, offers
 from .fetch import FetchError
 from .places import Logos, Places, norm
 from .rules import aliases, brand
-from .sources import EASTERN, SOURCES, UNAVAILABLE, utc_now
+from .sources import EASTERN, UNAVAILABLE, CouponsCom, DealNews, TickedCodes, utc_now
+from .tier3 import DontPayFull, RetailMeNot
+from .vietnam import PasGo
+from .vietnam_shops import CellphoneS, Guardian, Hasaki
+
+SOURCES = {source.key: source for source in
+           (TickedCodes, CouponsCom, DealNews, RetailMeNot, DontPayFull,
+            PasGo, Hasaki, Guardian, CellphoneS)}
+
+
+def in_market(market, regular=False):
+    return [key for key, source in SOURCES.items()
+            if source.market == market and (source.regular or not regular)]
 
 
 def marks(number, merchant, title, code):
@@ -50,7 +62,7 @@ class Run:
 
     def consider(self, offer):
         """Accept or reject one observed offer. Runs under the lock."""
-        policy, key, owner = self.policy, norm(offer['merchant']), brand(offer['merchant'])
+        policy, key, owner = self.policy, norm(offer['merchant']), brand(offer.get('chain') or offer['merchant'])
         if offer['id'] in self.imported:
             return self.reject(offer, 'already_imported')
         if (self.today - offer['checked']).days > policy['max_evidence_age_days']:
@@ -63,13 +75,14 @@ class Run:
             return self.reject(offer, 'end_stated_but_unclear')
         if not offers.BENEFIT.search(offer['title']):
             return self.reject(offer, 'no_concrete_benefit')
-        place = self.places.found.get(key)
+        place = offer.get('place') or self.places.found.get(key)
         if not place:
             return self.reject(offer, 'location_lookup_failed' if key in self.places.failed
                                else 'no_us_location')
         if self.only_state and place['state'] not in self.only_state:
             return self.reject(offer, 'outside_requested_state')
-        code, rule = self.industry.classify(offer['title'], offer['merchant'], offer['category'])
+        code, rule = offer.get('industry') or self.industry.classify(
+            offer['title'], offer['merchant'], offer['category'])
         if not code:
             return self.reject(offer, 'industry_unmapped')
         if self.only_industry and code not in self.only_industry:
@@ -87,7 +100,7 @@ class Run:
         if revealed & self.seen:
             return self.reject(offer, 'duplicate')
         keys |= revealed
-        logo = self.logos.url(place['domain'])
+        logo = self.logos.url(place['domain']) if place['domain'] else ''
         row = offers.build(offer, place, code, logo, self.today)
         problems = offers.validate(row, self.industry.codes, self.today, policy['min_days_left'])
         if problems:
@@ -97,7 +110,8 @@ class Run:
         self.rows.append(row)
         self.per_source[offer['source']]['accepted'] += 1
         self.evidence[offer['id']] = {
-            'source_url': offer['url'], 'observed_title': offer['title'],
+            'source_url': offer['url'], 'discovered_at': offer.get('found_at', offer['url']),
+            'observed_title': offer['title'],
             'observed_terms': offer['terms'], 'observed_code': offer['code'],
             'source_start': row['starts_at'] if offer['starts'] else None,
             'source_end': row['ends_at'] or None, 'source_checked': offer['checked'].isoformat(),
@@ -113,7 +127,7 @@ class Run:
         try:
             for batch in reader.batches(self.policy['max_pages_per_source']):
                 with self.lock:
-                    self.places.lookup({(item['merchant'], item['domain']) for item in batch})
+                    self.places.lookup({(item['merchant'], item['domain']) for item in batch if not item.get('place')})
                     # Round-robin over merchants keeps one store from filling the target.
                     turn, order = Counter(), []
                     for index, item in enumerate(batch):
