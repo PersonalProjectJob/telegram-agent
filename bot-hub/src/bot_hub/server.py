@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import admin_ops, auth
+from .agent_accounts import AccountError, AgentAccounts
 from .ai_gateway import Gateway, Fault, ERRORS
 from .activity import valid_bot_id, valid_day
 from .community_admin import CommunityAdmin
@@ -26,6 +27,7 @@ log = logging.getLogger("bot_hub")
 STATIC = Path(__file__).parent / "static"
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/static/agents.js": ("agents.js", "text/javascript; charset=utf-8"),
     "/static/ai.js": ("ai.js", "text/javascript; charset=utf-8"),
     "/static/ai.css": ("ai.css", "text/css; charset=utf-8"),
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
@@ -67,6 +69,13 @@ class HubServer(ThreadingHTTPServer):
         self.started_at = time.monotonic()
         self.hub = hub or Hub(config)
         self.ai = Gateway(config)
+        self.agents: AgentAccounts | None = None
+        if config.management.enabled:
+            if config.demo:  # never the real logins of this machine
+                from .ai_demo import agent_accounts
+                self.agents = agent_accounts()
+            else:
+                self.agents = AgentAccounts()
         self.content_actions = ContentActions(config.demo)
         self.deals_admin: DealsAdmin | None = None
         self.community_admin: CommunityAdmin | None = None
@@ -100,6 +109,8 @@ class HubServer(ThreadingHTTPServer):
 
     def server_close(self):
         super().server_close()
+        if self.agents:
+            self.agents.close()
         self.content_actions.close()
 
     def process_request(self, request, client_address) -> None:
@@ -207,6 +218,48 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         return self._json(200,result)
 
+    def _agents(self, operation: str, payload: object) -> None:
+        """Sign the Agent CLIs in and out. Links, codes and passwords must not reach the audit log."""
+        agents = self.server.agents
+        fields = {"connect": {"vendor", "password", "key"}, "logout": {"vendor", "password"},
+                  "answer": {"job", "text"}, "cancel": {"job"}}.get(operation)
+        if fields is None:
+            return self._error(404, "Không tìm thấy.")
+        if not isinstance(payload, dict) or payload.keys() - fields:
+            return self._error(400, "Dữ liệu không hợp lệ.")
+        target = payload.get("vendor")
+        target = target if isinstance(target, str) and target in agents.vendors else "agent"
+        if "password" in fields and self.server.password is not None:
+            password, client = payload.get("password"), self.client_address[0]
+            if not isinstance(password, str) or not password:
+                return self._error(400, "Cần nhập mật khẩu quản trị.")
+            if not self.server.limit.take(client):
+                self._audit("agent:" + operation, target, False, "Bị giới hạn tốc độ nhập mật khẩu")
+                return self._error(429, "Thử sai quá nhiều. Đợi 5 phút rồi thử lại.")
+            with self.server.hashing:
+                matched = auth.verify_password(password, self.server.password)
+            if not matched:
+                self._audit("agent:" + operation, target, False, "Sai mật khẩu")
+                return self._error(403, "Mật khẩu quản trị chưa đúng.")
+            self.server.limit.clear(client)
+        try:
+            if operation == "connect":
+                agents.connect(payload.get("vendor"), lambda vendor, phase: self._audit(
+                    "agent:login", vendor, phase == "done", {"done": "Đã đăng nhập", "cancelled": "Đã hủy"}.get(phase, "Không thành công")), payload.get("key"))
+            elif operation == "logout":
+                agents.logout(payload.get("vendor"))
+            elif operation == "answer":
+                agents.answer(payload.get("job"), payload.get("text"))
+            else:
+                agents.cancel(payload.get("job"))
+        except AccountError as error:
+            if operation in ("connect", "logout"):
+                self._audit("agent:" + operation, target, False, str(error))
+            return self._error(error.status, str(error))
+        if operation in ("connect", "logout"):
+            self._audit("agent:" + operation, target, True, "Bắt đầu đăng nhập" if operation == "connect" else "Đã gỡ đăng nhập")
+        return self._json(200, {"ok": True})
+
     def _get(self) -> None:
         if not self._host_ok():
             return self._error(421, "Host không được phép.")
@@ -226,6 +279,15 @@ class Handler(BaseHTTPRequestHandler):
             if any(len(v)!=1 for v in query.values()):
                 return self._error(400,ERRORS[400])
             return self._ai(url.path.split("/")[-1],{k:v[0] for k,v in query.items()})
+        if url.path == "/api/agents":
+            # A read may start the CLIs, so other sites must not be able to cause one.
+            if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+                return self._error(403, "Origin không được phép.")
+            if self.server.agents is None:
+                return self._error(404, "Quản trị chưa được bật.")
+            view = self.server.agents.view(fresh=url.query == "fresh=1")
+            return self._json(200, dict(view, password=self.server.password is not None,
+                                        managed=sorted(self.server.ai.managed)))
         hub = self.server.hub
         today = hub.today()
         params = parse_qs(url.query)
@@ -463,6 +525,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(503, "Chưa thể xử lý yêu cầu. Hãy làm mới nhật ký.")
             self._audit("content:" + payload["operation"], payload["bot"] + "/" + payload["slot"], True, message)
             return self._json(200, {"message": message})
+        if method == "POST" and path.startswith("/api/agents/"):
+            return self._agents(path.removeprefix("/api/agents/"), payload)
         if method == "POST" and path in ("/api/ai/assignments","/api/ai/rollback","/api/ai/refresh"):
             if not isinstance(payload,dict):
                 return self._error(400,ERRORS[400])

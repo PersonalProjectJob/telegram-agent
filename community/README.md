@@ -47,4 +47,19 @@ Các file mẫu nằm trong `systemd/`:
 - `nexora-community-dryrun.service` — unit `oneshot` chạy tay `rotation --dry-run --start-now` từ Bot Hub.
 - `nexora-community-audit.service` — unit `oneshot` chạy tay `rotation --audit` từ Bot Hub (tự đồng bộ báo cáo sau khi chạy).
 
-> Lưu ý vận hành: trên `gw-01`, các timer `nexora-community-live.timer` và `nexora-community-draft.timer` hiện được giữ ở trạng thái **tắt (disabled)** vì lỗi Playwright timeout ở locator `Feed`/`Inbox` ghi nhận từ tháng 12/2026. Chỉ bật lại sau khi đã kiểm tra lại UI locator và session.
+## Đăng nhập lại persona
+
+Khi audit hoặc lượt chạy báo `no_session` với lý do "Phiên đăng nhập đã hết hạn", website đã từ chối refresh token và phải đăng nhập lại bằng mật khẩu. `ACCOUNT` là phần trước `@` của email trong roster, trùng tên file trong `sessions/`. Mật khẩu chỉ đi qua stdin, không lưu lại:
+
+```bash
+cd /data/repos/nexora-bot-hub/community
+export PYTHONPATH="$PWD/src" NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
+PY=$NEXORA_COMMUNITY_PROD_DIR/venv/bin/python
+read -rsp 'Mật khẩu: ' PW; echo
+printf '%s' "$PW" | "$PY" -c 'import json,sys; print(json.dumps({"password": sys.stdin.read()}))' \
+  | "$PY" -m nexora_community runner --login ACCOUNT; unset PW
+```
+
+Sau đó chạy `systemctl --user start nexora-community-audit.service` để kiểm tra. Mỗi lần mở trang, bot tự lưu token mới mà website cấp vào file session; phiên bỏ không quá 30 ngày vẫn sẽ hết hạn.
+
+> Lưu ý vận hành: lỗi timeout ở nút `Feed` từ cuối tháng 11/2026 là do phiên hết hạn, không phải do locator. Trên `gw-01`, `nexora-community-live.timer` đang bật nhưng lịch phút :00/:30 nằm ngoài khung `scheduled_window`, nên không lượt nào được mở. Chỉ đổi lịch sau khi audit và dry-run đều đạt.

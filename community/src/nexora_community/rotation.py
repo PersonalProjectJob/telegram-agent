@@ -129,7 +129,7 @@ def browser_feed(account, browser=None, post_id=None):
             yield opened
         return
     guard()
-    with browser.new_context(storage_state=str(session(account)), service_workers="block") as context:
+    with prod.session_context(browser, session(account), service_workers="block") as context:
         page = context.new_page()
         route = prod.account_route(account)
         if post_id:
@@ -1021,8 +1021,12 @@ def process_batch(path, state, accounts, roster, deadline, dry_run, recent):
                         report(slot, account, "reply_found", title=followup["target"]["title"])
                 except SourcePause:
                     raise
+                except prod.SessionExpired as error:
+                    transition(path, state, account, "no_session", str(error))
                 except Exception as error:
                     report(slot, account, "inbox_unavailable", reason=str(error)[:220])
+        pending = [account for account in pending
+                   if state["entries"][account["dna"]]["status"] != "no_session"]
         posts = []
         history = offer_history(slot)
         if len(followups) < len(pending):
@@ -1134,6 +1138,8 @@ def run(args):
                         report("audit", account, "session_verified", author=account_key(account))
                 except SourcePause:
                     raise
+                except prod.SessionExpired as error:
+                    report("audit", account, "no_session", reason=str(error))
                 except Exception as error:
                     report("audit", account, "identity_error", reason=str(error)[:220])
         finally:

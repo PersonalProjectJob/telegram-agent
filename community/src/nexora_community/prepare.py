@@ -51,7 +51,7 @@ def draft(job, stop) -> dict:
 def load_jobs(rows: list[dict], roster: dict[str, dict]):
     with prod.sync_playwright() as play:
         browser = play.chromium.launch(headless=True, timeout=10000)
-        with browser.new_context(storage_state=str(prod.SESSIONS / "linh.hocthu.json")) as context:
+        with prod.session_context(browser, prod.SESSIONS / "linh.hocthu.json") as context:
             page = context.new_page()
             account = roster["linh.hocthu"]
             page.goto(prod.ORIGIN + prod.account_route(account), wait_until="domcontentloaded", timeout=15000)

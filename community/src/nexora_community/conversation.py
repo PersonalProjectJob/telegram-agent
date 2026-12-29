@@ -146,7 +146,7 @@ def capture_reply(
     allowed_target=None,
     record_answered=None,
 ) -> dict | None:
-    with browser.new_context(storage_state=str(storage)) as context:
+    with prod.session_context(browser, storage) as context:
         page = context.new_page()
         items = notifications(page, account, verify_feed)
         ordered = sorted(items, key=lambda n: n.get("type") != "CommunityCommentReplied")
