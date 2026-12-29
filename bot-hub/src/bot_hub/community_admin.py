@@ -108,6 +108,17 @@ def _parse_iso(value: str | None) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=VN)
 
 
+def _session_state(updated: str | None, last_event: dict | None) -> str:
+    """missing, expired or ready. Expired is what the bot found the last time it opened the site."""
+    if not updated:
+        return "missing"
+    if last_event and last_event["status"] == "no_session":
+        seen, saved = _parse_iso(last_event["time"]), _parse_iso(updated)
+        if seen and saved and seen > saved:
+            return "expired"
+    return "ready"
+
+
 def _short_time(value: str | None) -> str:
     dt = _parse_iso(value)
     return dt.astimezone(VN).strftime("%H:%M %d/%m") if dt else "—"
@@ -315,9 +326,10 @@ class CommunityAdmin:
                 business += 1
             elif acc.get("type") == "Personal":
                 personal += 1
-            if has_sess:
-                sessions_ready += 1
             name = str(acc.get("display_name") or acc.get("dna") or "")
+            session_state = _session_state(sess_updated, last_events.get(name))
+            if session_state == "ready":
+                sessions_ready += 1
             enriched.append({
                 "dna": acc.get("dna"),
                 "type": acc.get("type"),
@@ -330,6 +342,7 @@ class CommunityAdmin:
                 "profile": acc.get("profile") or {"motivation": "", "voice": "", "when_to_skip": ""},
                 "account_key": key,
                 "session_exists": has_sess,
+                "session_state": session_state,
                 "session_updated_at": sess_updated,
                 "last_event": last_events.get(name),
             })
@@ -671,7 +684,7 @@ class CommunityAdmin:
             attention.append({
                 "level": "warning",
                 "text": f"Thiếu file session cho {len(missing_dnas)} persona: {', '.join(missing_dnas[:10])}",
-                "hint": "Cần đăng nhập lại và lưu session JSON vào thư mục sessions.",
+                "hint": "Mở tab Personas và bấm Đăng nhập Nexora.",
             })
         if ui_timeouts >= 5:
             attention.append({

@@ -770,6 +770,9 @@ async function loadPersonasTab() {
       }
     });
 
+    const loginBtn = data.logins ? el('button', { type: 'button', class: 'btn sm' }, 'Đăng nhập Nexora') : null;
+    loginBtn?.addEventListener('click', PersonaLogins.open);
+
     const cards = data.accounts.map((acc) => {
       const editBtn = el('button', { type: 'button', class: 'btn sm' }, 'Sửa');
       editBtn.addEventListener('click', () => openPersonaDialog(acc));
@@ -798,9 +801,11 @@ async function loadPersonasTab() {
             el('div', { class: 'persona-title' },
               el('strong', null, `${acc.dna} · ${acc.display_name}`),
               el('span', { class: 'badge' }, acc.type),
-              acc.session_exists
+              acc.session_state === 'ready'
                 ? el('span', { class: 'badge ok' }, 'Session sẵn sàng')
-                : el('span', { class: 'badge warn' }, 'Chưa có session'),
+                : acc.session_state === 'expired'
+                  ? el('span', { class: 'badge error' }, 'Phiên hết hạn')
+                  : el('span', { class: 'badge warn' }, 'Chưa có session'),
               el('span', { class: 'badge' }, acc.activation)),
             el('div', { class: 'persona-meta' },
               el('span', null, acc.email),
@@ -856,7 +861,7 @@ async function loadPersonasTab() {
       el('section', { class: 'card panel' },
         el('div', { class: 'panel-head' },
           el('h3', null, `Quản lý AI Personas (${data.summary.total})`),
-          el('div', { class: 'toolbar' }, addBtn, syncBtn)),
+          el('div', { class: 'toolbar' }, addBtn, loginBtn, syncBtn)),
         el('div', { class: 'c' },
           el('dl', { class: 'kv' },
             el('div', null, el('dt', null, 'Tổng'), el('dd', null, String(data.summary.total))),
@@ -1503,6 +1508,7 @@ function setFailed(value) {
 
 function showLogin() {
   BotAgents.clear();
+  PersonaLogins.close();
   BotAI.clear();
   clearTimeout(timer);
   sequence += 1;

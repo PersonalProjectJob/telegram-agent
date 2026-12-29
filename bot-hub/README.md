@@ -97,6 +97,10 @@ CLI nằm trong `~/.local/share/bot-agents/bin`. `bot-hub.service` và `nexora-d
 
 API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor`, `password`, riêng DeepSeek thêm `key` khi kết nối. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`, khóa DeepSeek là chuỗi `sk-` bất kỳ kết thúc bằng `demo`.
 
+## Đăng nhập Nexora cho persona
+
+Tab **Personas** của Nexora Community có nút **Đăng nhập Nexora**. Hub chuyển mật khẩu qua stdin cho `nexora_community runner --login`, chạy trong user unit tạm với môi trường của `audit_service`. Hub không ghi mật khẩu vào file hay nhật ký; bot lưu mật khẩu sau khi đăng nhập thành công. API: `GET /api/community/login`, `POST /api/community/login/{connect,forget}`, cần mật khẩu quản trị. Chi tiết trong `community/README.md`.
+
 ## Bot AI v1 · Listener Admin 2.1.1
 
 Tích hợp tắt mặc định. Từ thư mục gốc chạy thử trên PowerShell bằng `$env:PYTHONPATH="bot-hub/src"` rồi `python -m bot_hub.ai_demo`. Mở [AI & Provider](http://127.0.0.1:8891/#admin=ai) hoặc [Chi phí](http://127.0.0.1:8891/#admin=costs). Demo dùng thư mục tạm, 10 DNA và 7 dịch vụ mẫu, phiên bản và chi phí trong bộ nhớ. Dừng bằng Ctrl+C. Chỉ bật `demo: true` trên loopback với cấu hình thử riêng. Chế độ này không kết nối Listener. `management.enabled` vẫn quyết định quyền ghi.

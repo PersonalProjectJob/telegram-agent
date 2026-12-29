@@ -77,3 +77,14 @@
   .agent-row { grid-template-columns:minmax(0,1fr) auto; }
   .agent-row .agent-actions { grid-column:1 / -1; justify-content:flex-start; }
 }
+.login-dialog { width:min(760px,calc(100vw - 24px)); }
+.login-row { display:grid; grid-template-columns:minmax(0,1fr) 130px minmax(0,1.5fr); gap:4px 12px; align-items:center; padding:10px 0; border-top:1px solid var(--border); }
+.login-who { display:grid; min-width:0; overflow-wrap:anywhere; }
+.login-row > .badge { justify-self:start; }
+.login-entry { display:flex; gap:8px; }
+.login-entry input { flex:1 1 120px; min-width:0; }
+.login-row > small { grid-column:1 / -1; font-size:.85rem; margin:0; }
+@media(max-width:700px) {
+  .login-row { grid-template-columns:minmax(0,1fr) auto; }
+  .login-entry { grid-column:1 / -1; }
+}

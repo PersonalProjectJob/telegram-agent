@@ -16,6 +16,7 @@ from .agent_accounts import AccountError, AgentAccounts
 from .ai_gateway import Gateway, Fault, ERRORS
 from .activity import valid_bot_id, valid_day
 from .community_admin import CommunityAdmin
+from .community_logins import CommunityLogins
 from .community_activity import activity_bots
 from .content_actions import ContentActions, ContentError
 from .config import Config, ConfigError, is_loopback, parse_bind
@@ -28,6 +29,7 @@ STATIC = Path(__file__).parent / "static"
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/agents.js": ("agents.js", "text/javascript; charset=utf-8"),
+    "/static/logins.js": ("logins.js", "text/javascript; charset=utf-8"),
     "/static/ai.js": ("ai.js", "text/javascript; charset=utf-8"),
     "/static/ai.css": ("ai.css", "text/css; charset=utf-8"),
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
@@ -94,6 +96,13 @@ class HubServer(ThreadingHTTPServer):
                 bot_id=mgmt.community.bot_id,
                 runtime_config_path=mgmt.community.runtime_config_path,
             )
+        self.logins: CommunityLogins | None = None
+        if self.community_admin and self.community_admin.sessions_dir:
+            if config.demo:
+                from .ai_demo import community_logins
+                self.logins = community_logins(self.community_admin)
+            else:
+                self.logins = CommunityLogins(self.community_admin, mgmt.community.audit_service)
         self.sessions = auth.Sessions()
         self.limit = auth.RateLimit()
         self.hashing = threading.Lock()  # one scrypt at a time
@@ -111,6 +120,8 @@ class HubServer(ThreadingHTTPServer):
         super().server_close()
         if self.agents:
             self.agents.close()
+        if self.logins:
+            self.logins.close()
         self.content_actions.close()
 
     def process_request(self, request, client_address) -> None:
@@ -218,6 +229,53 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         return self._json(200,result)
 
+    def _confirmed(self, payload: dict, action: str, target: str) -> bool:
+        """Asks for the admin password again. Replies by itself when it is missing or wrong."""
+        if self.server.password is None:
+            return True
+        password, client = payload.get("password"), self.client_address[0]
+        if not isinstance(password, str) or not password:
+            self._error(400, "Cần nhập mật khẩu quản trị.")
+            return False
+        if not self.server.limit.take(client):
+            self._audit(action, target, False, "Bị giới hạn tốc độ nhập mật khẩu")
+            self._error(429, "Thử sai quá nhiều. Đợi 5 phút rồi thử lại.")
+            return False
+        with self.server.hashing:
+            matched = auth.verify_password(password, self.server.password)
+        if not matched:
+            self._audit(action, target, False, "Sai mật khẩu")
+            self._error(403, "Mật khẩu quản trị chưa đúng.")
+            return False
+        self.server.limit.clear(client)
+        return True
+
+    def _logins(self, operation: str, payload: object) -> None:
+        """Sign personas in to Nexora. Their passwords must not reach the audit log."""
+        logins = self.server.logins
+        fields = {"connect": {"accounts", "password"}, "forget": {"dna", "password"}}.get(operation)
+        if logins is None or fields is None:
+            return self._error(404, "Không tìm thấy.")
+        if not isinstance(payload, dict) or payload.keys() - fields:
+            return self._error(400, "Dữ liệu không hợp lệ.")
+        action = "persona:login" if operation == "connect" else "persona:forget_password"
+        if not self._confirmed(payload, action, "community"):
+            return None
+        try:
+            if operation == "connect":
+                count = logins.connect(payload.get("accounts"), lambda dna, ok, message: self._audit(action, dna, ok, message))
+                self._audit(action, "community", True, f"Bắt đầu đăng nhập {count} persona")
+            else:
+                logins.forget(payload.get("dna"))
+                self._audit(action, str(payload["dna"]), True, "Đã xóa mật khẩu Nexora đã lưu")
+        except AccountError as error:
+            self._audit(action, "community", False, str(error))
+            return self._error(error.status, str(error))
+        except (OSError, ValueError):
+            self._audit(action, "community", False, "Lỗi đọc hoặc ghi dữ liệu")
+            return self._error(503, "Máy chủ chưa xử lý được. Hãy thử lại.")
+        return self._json(200, {"ok": True})
+
     def _agents(self, operation: str, payload: object) -> None:
         """Sign the Agent CLIs in and out. Links, codes and passwords must not reach the audit log."""
         agents = self.server.agents
@@ -229,19 +287,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "Dữ liệu không hợp lệ.")
         target = payload.get("vendor")
         target = target if isinstance(target, str) and target in agents.vendors else "agent"
-        if "password" in fields and self.server.password is not None:
-            password, client = payload.get("password"), self.client_address[0]
-            if not isinstance(password, str) or not password:
-                return self._error(400, "Cần nhập mật khẩu quản trị.")
-            if not self.server.limit.take(client):
-                self._audit("agent:" + operation, target, False, "Bị giới hạn tốc độ nhập mật khẩu")
-                return self._error(429, "Thử sai quá nhiều. Đợi 5 phút rồi thử lại.")
-            with self.server.hashing:
-                matched = auth.verify_password(password, self.server.password)
-            if not matched:
-                self._audit("agent:" + operation, target, False, "Sai mật khẩu")
-                return self._error(403, "Mật khẩu quản trị chưa đúng.")
-            self.server.limit.clear(client)
+        if "password" in fields and not self._confirmed(payload, "agent:" + operation, target):
+            return None
         try:
             if operation == "connect":
                 agents.connect(payload.get("vendor"), lambda vendor, phase: self._audit(
@@ -339,7 +386,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
             try:
-                return self._json(200, self.server.community_admin.get_roster())
+                return self._json(200, dict(self.server.community_admin.get_roster(), logins=self.server.logins is not None))
+            except ValueError as error:
+                return self._error(400, str(error))
+        if url.path == "/api/community/login":
+            if self.server.logins is None:
+                return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
+            try:
+                return self._json(200, dict(self.server.logins.view(), password=self.server.password is not None))
             except ValueError as error:
                 return self._error(400, str(error))
         if url.path == "/api/community/runtime":
@@ -525,6 +579,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(503, "Chưa thể xử lý yêu cầu. Hãy làm mới nhật ký.")
             self._audit("content:" + payload["operation"], payload["bot"] + "/" + payload["slot"], True, message)
             return self._json(200, {"message": message})
+        if method == "POST" and path.startswith("/api/community/login/"):
+            return self._logins(path.removeprefix("/api/community/login/"), payload)
         if method == "POST" and path.startswith("/api/agents/"):
             return self._agents(path.removeprefix("/api/agents/"), payload)
         if method == "POST" and path in ("/api/ai/assignments","/api/ai/rollback","/api/ai/refresh"):
@@ -643,9 +699,13 @@ class Handler(BaseHTTPRequestHandler):
                 if method == "PUT":
                     result = self.server.community_admin.update_persona(dna, payload)
                     self._audit("persona:update", dna, True, "Cập nhật persona")
+                    if self.server.logins:
+                        self.server.logins.prune()
                     return self._json(200, result)
                 result = self.server.community_admin.delete_persona(dna)
                 self._audit("persona:delete", dna, True, "Xoá persona")
+                if self.server.logins:
+                    self.server.logins.prune()
                 return self._json(200, result)
             except KeyError as error:
                 return self._error(404, str(error))

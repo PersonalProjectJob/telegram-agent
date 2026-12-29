@@ -34,8 +34,8 @@ SESSION_EXPIRED = "Phiên đăng nhập đã hết hạn, cần đăng nhập l�
 
 
 class SessionExpired(RuntimeError):
-    def __init__(self) -> None:
-        super().__init__(SESSION_EXPIRED)
+    def __init__(self, reason: str = SESSION_EXPIRED) -> None:
+        super().__init__(reason)
 
 
 def now() -> dt.datetime:
@@ -136,20 +136,6 @@ def feed(page, account: dict):
     region = page.get_by_role("region", name="Feed", exact=True)
     region.get_by_role("article").first.wait_for(timeout=10000)
     return region
-
-
-def login(page, account: dict, password: str, profile) -> None:
-    route = account_route(account)
-    login_url = ORIGIN + "/login?returnPath=" + route.replace("/", "%2F")
-    page.goto(login_url, wait_until="domcontentloaded", timeout=15000)
-    page.get_by_role("button", name="Sign in with password", exact=True).click(timeout=8000)
-    page.get_by_role("textbox", name="Email", exact=True).fill(account["email"])
-    page.locator("input[type=password]").fill(password)
-    page.get_by_role("button", name="Log in", exact=True).click(timeout=5000)
-    page.wait_for_url(re.compile(r"^https://nexoratouch\.com/" + route.split("/")[1] + r"(?:/|$)"), timeout=23000)
-    # Community may show another display name for the same staff record, as in rotation.feed_for.
-    feed(page, dict(account, display_name=account["staff_id"]) if account["type"] == "Personal" else account)
-    save(profile, page.context.storage_state())
 
 
 def account_route(account: dict) -> str:
@@ -257,17 +243,27 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--login", metavar="ACCOUNT")
     mode.add_argument("--inspect", metavar="ACCOUNT")
+    parser.add_argument("--remember", action="store_true", help="with --login: keep the password for the next expiry")
     opts = parser.parse_args(argv)
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (BASE / "runner.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if opts.login:
+                from . import signin
+
+                emit("login_failed", code="busy", reason=signin.REASONS["busy"])
+                return 1
             return 0
         state = read_json(JOURNAL)
         roster = {a["email"].split("@")[0]: a for a in json.loads(ROSTER.read_text(encoding="utf-8"))["accounts"]}
+        if opts.login:
+            from . import signin
+
+            return signin.run(roster[opts.login], opts.remember)
         item = None
-        if not (opts.login or opts.inspect):
+        if not opts.inspect:
             queue = json.loads((BASE / "queue.json").read_text(encoding="utf-8"))
             instant = now()
             item = next(
@@ -295,11 +291,11 @@ def main(argv: list[str] | None = None) -> int:
             if action not in {"like", "reply", "ask"} or bool(draft["text"]) != (action in {"reply", "ask"}):
                 raise ValueError("invalid_queued_action")
             item = dict(item, fingerprint=draft["fingerprint"], comment=draft["text"])
-        account_key = opts.login or opts.inspect or item["account"]
+        account_key = opts.inspect or item["account"]
         account = roster[account_key]
         SESSIONS.mkdir(exist_ok=True, mode=0o700)
         profile = SESSIONS / (account_key + ".json")
-        if not opts.login and not profile.is_file():
+        if not profile.is_file():
             emit("session_missing", identity=account["display_name"])
             return 0
         reason = guard(70)
@@ -310,10 +306,6 @@ def main(argv: list[str] | None = None) -> int:
             threading.Thread(target=watch_source, args=(item,), daemon=True).start()
         with sync_playwright() as play:
             browser = play.chromium.launch(headless=True, timeout=10000)
-            if opts.login:
-                login(browser.new_context().new_page(), account, json.load(sys.stdin)["password"], profile)
-                emit("session_verified", identity=account["display_name"], account_type=account["type"])
-                return 0
             with session_context(browser, profile) as context:
                 page = context.new_page()
                 page.goto(ORIGIN + account_route(account), wait_until="domcontentloaded", timeout=15000)
