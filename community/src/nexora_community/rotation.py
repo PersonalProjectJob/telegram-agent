@@ -25,6 +25,7 @@ TERMINAL = {"verified", "already_present", "skip", "blocked", "no_session",
             "target_unavailable", "publish_error", "target_deferred", "dry_run"}
 PROCESSED = TERMINAL | {"reconcile_required"}
 POST_ACTIONS = {"comment", "like", "reply"}
+CREATE_ACTIONS = {"post", "comment", "reply"}
 POST_COOLDOWN_SECONDS = 60 * 60
 REPLY_COOLDOWN_SECONDS = 30 * 60
 PRIORITY_DNAS = {"Hương", "Bảo", "Anh Ba"}
@@ -504,6 +505,11 @@ def compose(job, stop):
 
 def transition(path, state, account, status, reason="", author=""):
     item = state["entries"][account["dna"]]
+    draft = item.get("draft") or {}
+    if status == "sending" and draft.get("action") in CREATE_ACTIONS:
+        # Bind once, before the write. Reconciliation may run with a different roster.
+        item["actor_email"] = account["email"]
+        draft.pop("content_id", None)
     item.update(status=status)
     if reason:
         item["reason"] = reason
@@ -512,7 +518,6 @@ def transition(path, state, account, status, reason="", author=""):
     if author:
         item["author"] = author
     prod.save(path, state)
-    draft = item.get("draft") or {}
     target = draft.get("target") or {}
     report(state["slot"], account, status, action=draft.get("action", ""),
            title=draft.get("title") or target.get("title", ""), target_id=target.get("post_id"),
@@ -592,6 +597,26 @@ def content_write_matches(request, draft, post_id=None):
 def saves_content(response, draft, post_id=None):
     return content_write_matches(response.request, draft, post_id)
 
+def created_content_id(response, draft, post_id):
+    if draft["action"] not in CREATE_ACTIONS:
+        return None
+    try:
+        value = response.json()
+    except Exception:
+        # An unreadable receipt must not cause a duplicate submission or log the body.
+        return None
+    if not isinstance(value, str):
+        return None
+    content_id = conversation.uuid_text(value)
+    if not content_id or content_id != value.lower() or content_id == "00000000-0000-0000-0000-000000000000":
+        return None
+    reply = draft.get("reply") or {}
+    parents = (post_id, (draft.get("target") or {}).get("post_id"), reply.get("post_id"),
+               reply.get("comment_id"), reply.get("thread_id"))
+    if any(content_id == conversation.uuid_text(parent) for parent in parents):
+        return None
+    return content_id
+
 def submit_content(page, submit, draft, post_id=None):
     endpoints = re.compile(r"^https://api\.nexoratouch\.com/api/v1/community/posts"
                            r"(?:/[0-9a-f-]+/(?:comments|like))?(?:\?.*)?$", re.I)
@@ -617,8 +642,16 @@ def submit_content(page, submit, draft, post_id=None):
             raise RuntimeError(f"nexora_write_http_{response.status}")
         if response.finished():
             raise RuntimeError("nexora_write_response_incomplete")
+        return created_content_id(response, draft, post_id)
     finally:
         page.unroute(endpoints, guard_write)
+
+def submit_and_checkpoint(path, state, page, submit, draft, post_id=None):
+    content_id = submit_content(page, submit, draft, post_id)
+    if content_id:
+        # Preserve the receipt across a crash during reload. Only verified entries are editable.
+        draft["content_id"] = content_id
+        prod.save(path, state)
 
 def remember_reply(account, draft, reason):
     path = ROOT / "reply-ledger.json"
@@ -662,7 +695,7 @@ def publish_reply(path, state, account, page, draft, sent):
     guard(10)
     transition(path, state, account, "sending")
     remember_reply(account, draft, "attempted")
-    submit_content(page, composer.get_by_role("button", name="Post", exact=True), draft)
+    submit_and_checkpoint(path, state, page, composer.get_by_role("button", name="Post", exact=True), draft)
     publish_reply(path, state, account, page, draft, sent=True)
 
 def publish(path, state, account, browser=None, recent=None):
@@ -739,7 +772,7 @@ def publish(path, state, account, browser=None, recent=None):
             return
         guard(10)
         transition(path, state, account, "sending")
-        submit_content(page, submit, draft, bound_post)
+        submit_and_checkpoint(path, state, page, submit, draft, bound_post)
         if action == "post":
             feed.get_by_role("heading", name=draft["title"], exact=True).wait_for(timeout=15000)
         elif action == "comment":
@@ -1109,6 +1142,17 @@ def run(args):
             except Exception as sync_error:
                 prod.emit("activity_sync_error", error=type(sync_error).__name__)
         return
+    if not args.start_now and not args.dry_run:
+        try:
+            if (ROOT / "content-actions.sqlite3").is_file():
+                from .content_queue import process_pending
+                guard()
+                with watch_source("content-actions"):
+                    process_pending(ROOT, roster)
+        except SourcePause:
+            return
+        except Exception:
+            prod.emit("content_queue_error")
     now = prod.now()
     if args.start_now:
         window, allow_new = now.strftime("%Y%m%d-%H%M") + "-start", True

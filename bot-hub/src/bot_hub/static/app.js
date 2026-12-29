@@ -263,6 +263,48 @@ function headerNodes(bot) {
     tabBar(bot));
 }
 
+const CONTENT_LABELS = { post: 'Bài viết', reply: 'Câu trả lời', comment: 'Bình luận' };
+const CONTENT_STATES = {
+  pending: 'Đang chờ xử lý', processing: 'Đang xử lý', edited: 'Đã chỉnh sửa',
+  withdrawn: 'Đã thu hồi', failed: 'Yêu cầu không thành công',
+};
+
+function contentActions(event) {
+  const control = event.control;
+  if (!control) return null;
+  const action = (operation, label) => el('button', {
+    type: 'button', class: 'btn sm', 'aria-haspopup': 'dialog',
+    'data-content-action': operation, 'data-slot': event.slot, 'data-version': control.version,
+    'data-focus': `content:${event.slot}:${operation}`,
+  }, label);
+  const buttons = [];
+  if (control.state === 'pending') {
+    buttons.push(action('cancel', 'Hủy yêu cầu'));
+  } else if (!['processing', 'withdrawn'].includes(control.state)) {
+    if (control.editable) buttons.push(action('edit', 'Chỉnh sửa'));
+    if (control.withdrawable) buttons.push(action('withdraw', 'Thu hồi'));
+  }
+  const message = control.message || CONTENT_STATES[control.state]
+    || (!control.editable && event.content?.includes('[ẩn]') ? 'Không thể sửa nội dung có thông tin đã ẩn.' : '');
+  return el('div', { class: 'content-actions', 'data-state': control.state },
+    buttons, message ? el('span', null, message) : null);
+}
+
+function eventContent(event) {
+  if (event.status === 'draft_error') {
+    return el('p', { class: 'muted' }, 'Chưa tạo được nội dung cho lượt này.');
+  }
+  if (event.content === undefined && !event.control) return null;
+  if (!event.content && !event.control) return el('p', { class: 'muted' }, 'Không tìm thấy nội dung đã lưu cho lượt này.');
+  const label = ['verified', 'already_present'].includes(event.status)
+    ? CONTENT_LABELS[event.action_key] : 'Bản nháp';
+  const withdrawn = event.control?.state === 'withdrawn';
+  return el('div', { class: 'event-content' },
+    el('strong', null, label),
+    !withdrawn && event.content ? el('blockquote', { dir: 'auto' }, event.content) : null,
+    contentActions(event));
+}
+
 function eventPanel(bot) {
   const rows = bot.events.map((event, index) => {
     const refs = [event.slot && `Lượt ${event.slot}`, event.target && `Bài ${event.target}`,
@@ -273,6 +315,7 @@ function eventPanel(bot) {
         event.action ? el('b', null, event.action) : null,
         statusNode(event.level, event.result, event.level === 'unknown' ? '·' : null)),
       event.title ? el('p', null, event.title) : null,
+      eventContent(event),
       event.reason ? el('p', { class: 'muted' }, event.reason) : null,
       refs.length ? el('p', { class: 'event-meta' }, refs.join(' · ')) : null,
       event.run_id && BotAI.runLink(bot, event.run_id));
@@ -286,7 +329,7 @@ function overviewNodes(bot) {
   if (bot.dna && !overview.activity_readable) return [panel('Nhật ký hoạt động', 'activity', $('banner').textContent)];
   const metrics = bot.metrics.length ? panel('Số liệu trong ngày', 'metrics',
     el('dl', { class: 'kv' }, bot.metrics.map((m) => el('div', null, el('dt', null, m.label), el('dd', null, metricText(m)))))) : null;
-  if (bot.dna) return [BotAI.runLink(bot), metrics, eventPanel(bot)];
+  if (bot.dna) return [BotAI.runLink(bot), eventPanel(bot), metrics];
   const runs = panel(`Lần chạy trong ngày (${bot.runs.length})`, 'runs', bot.runs.length ? bot.runs.map((run, index) => el('div', { class: 'run', 'data-key': `${run.id}:${run.started_at}:${bot.runs.length - index}` },
     el('div', { class: 'top' },
       statusNode(run.status === 'failed' ? 'error' : run.status === 'running' ? 'unknown' : run.status, capital(RUN_LABELS[run.status]), RUN_ICONS[run.status]),
@@ -355,6 +398,92 @@ async function apiJson(url, options = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(data.error || `HTTP ${response.status}`), {status:response.status});
   return data;
+}
+
+function openContentDialog(bot, event, operation) {
+  const dialog = $('content-dialog');
+  const form = $('content-form');
+  const input = $('content-text');
+  const submit = $('content-submit');
+  const cancel = $('content-cancel');
+  const errorBox = $('content-error');
+  const editing = operation === 'edit';
+  const withdrawing = operation === 'withdraw';
+  const label = CONTENT_LABELS[event.action_key].toLowerCase();
+  const { minimum = 1, limit, version } = event.control;
+  const confirmLabel = editing ? 'Lưu thay đổi' : withdrawing ? 'Thu hồi' : 'Hủy yêu cầu';
+  $('content-title').textContent = editing ? `Chỉnh sửa ${label}`
+    : withdrawing ? `Thu hồi ${label}?` : 'Hủy yêu cầu đang chờ?';
+  $('content-context').textContent = `${bot.name} · Lượt ${event.slot}`;
+  $('content-note').textContent = overview.demo
+    ? 'Chế độ demo áp dụng thay đổi ngay tại đây. Nội dung trên Community không thay đổi.'
+    : editing ? 'Bot sẽ cập nhật nội dung trên Community ở lượt chạy tiếp theo.'
+      : withdrawing ? 'Bot sẽ gỡ nội dung này khỏi Community ở lượt chạy tiếp theo. Nhật ký vẫn giữ thông tin về lượt đăng.'
+        : 'Bot sẽ bỏ qua yêu cầu này và giữ nguyên nội dung trên Community.';
+  $('content-preview').hidden = editing || !event.content;
+  $('content-preview').textContent = editing ? '' : event.content;
+  $('content-field').hidden = !editing;
+  input.value = editing ? event.content : '';
+  cancel.textContent = editing ? 'Hủy' : 'Quay lại';
+  submit.className = withdrawing ? 'btn danger' : 'btn primary';
+  errorBox.textContent = '';
+  let busy = false;
+  let stale = false;
+
+  function updateForm(validate = false) {
+    const text = input.value.trim();
+    const length = Array.from(input.value).length;
+    const tooShort = Array.from(text).length < minimum;
+    if (validate) {
+      errorBox.textContent = !text ? 'Hãy nhập nội dung.'
+        : tooShort ? `Nội dung cần ít nhất ${minimum} ký tự.`
+        : length > limit ? `Vui lòng bớt ${length - limit} ký tự.` : '';
+    }
+    $('content-count').textContent = `${length}/${limit} ký tự`;
+    input.setAttribute('aria-invalid', String(editing && (tooShort || length > limit)));
+    input.readOnly = busy || stale;
+    cancel.disabled = busy;
+    submit.textContent = busy ? 'Đang gửi…' : confirmLabel;
+    submit.disabled = busy || stale || (editing && (tooShort || length > limit || text === event.content.trim()));
+  }
+  input.oninput = () => updateForm(true);
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = (e) => { if (busy) e.preventDefault(); };
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    input.value = $('content-preview').textContent = '';
+    form.onsubmit = input.oninput = dialog.oncancel = dialog.onclose = null;
+  };
+  form.onsubmit = async function sendChange(e) {
+    e.preventDefault();
+    if (submit.disabled) return;
+    const payload = {
+      bot: bot.id, day: bot.day, slot: event.slot, version, operation,
+      text: editing ? input.value.trim() : '',
+    };
+    busy = true;
+    errorBox.textContent = '';
+    updateForm();
+    try {
+      const result = await apiJson('/api/community/content', { method: 'POST', body: JSON.stringify(payload) });
+      if (form.onsubmit === sendChange) dialog.close();
+      showToast(result.message || 'Đã ghi nhận yêu cầu.');
+      await load();
+    } catch (error) {
+      if (error instanceof Unauthorized) return showLogin();
+      if (form.onsubmit !== sendChange) return;
+      busy = false;
+      stale = error.status === 409;
+      errorBox.textContent = stale
+        ? 'Nội dung hoặc yêu cầu đã thay đổi. Hãy đóng hộp thoại và kiểm tra lại nhật ký.'
+        : error.status ? error.message : 'Không nhận được phản hồi. Hãy kiểm tra nhật ký trước khi thử lại.';
+      updateForm();
+      if (stale || !error.status) load();
+    }
+  };
+  updateForm();
+  dialog.showModal();
+  (editing ? input : cancel).focus();
 }
 
 async function runControl(bot, action) {
@@ -1383,7 +1512,7 @@ function showLogin() {
   $('report-text').value = '';
   for (const id of ['total-count', 'ok-count', 'error-count']) $(id).textContent = '';
   $('refresh').textContent = '';
-  for (const id of ['report', 'persona-dialog', 'confirm-dialog']) {
+  for (const id of ['report', 'persona-dialog', 'confirm-dialog', 'content-dialog']) {
     if ($(id).open) $(id).close();
   }
   if ($('login').hidden) {
@@ -1567,6 +1696,12 @@ for (const id of ['todo', 'rows']) {
   });
 }
 $('detail-body').addEventListener('click', (event) => {
+  const contentBtn = event.target.closest('button[data-content-action]');
+  if (contentBtn && detail?.id === state.bot) {
+    const { slot, version, contentAction } = contentBtn.dataset;
+    const row = detail.events.find(item => item.slot === slot && item.control?.version === version);
+    if (row) return openContentDialog(detail, row, contentAction);
+  }
   const tabBtn = event.target.closest('button[data-tab]');
   if (tabBtn) return switchTab(tabBtn.dataset.tab);
   const ctrlBtn = event.target.closest('button[data-ctrl]');
@@ -1668,10 +1803,11 @@ document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') closeMenu();
     return;
   }
-  const anyDialog = $('report').open || $('persona-dialog').open || $('confirm-dialog').open;
+  const anyDialog = document.querySelector('dialog[open]');
   if (event.key === 'Escape' && state.bot && !state.admin && !anyDialog && !event.target.matches('input, select, textarea')) back();
 });
 window.addEventListener('popstate', () => {
+  if ($('content-dialog').open) $('content-dialog').close();
   closeMenu();
   const previous = { ...state };
   readHash();

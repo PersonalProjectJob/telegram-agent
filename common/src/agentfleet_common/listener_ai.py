@@ -107,9 +107,9 @@ class Run:
                         # Move and delete in one transaction, including across concurrent drains.
                         self.db.execute(
                             "INSERT INTO quarantine(id,event,status,quarantined_at) "
-                            "SELECT id,event,?,? FROM pending WHERE id=? AND event=?",
+                            "SELECT id,event,?,? FROM pending WHERE id IS ? AND event IS ?",
                             (status, time.time(), key, raw))
-                    self.db.execute("DELETE FROM pending WHERE id=? AND event=?", (key, raw))
+                    self.db.execute("DELETE FROM pending WHERE id IS ? AND event IS ?", (key, raw))
                 if status:
                     safe_id = key if isinstance(key, str) and re.fullmatch(r"[a-f0-9]{32}", key) else "invalid"
                     log.warning("Quarantined AI event %s (status %d)", safe_id, status)

@@ -22,8 +22,14 @@ DNAS = tuple(dna for dna, _, _ in ROSTER)
 
 def demo_events(now):
     names = {dna: name for dna, name, _ in ROSTER}
+    yield dict(identity=names["Linh"], slot="preview-linh", status="verified", action="reply",
+               title="Lịch hẹn tuần cuối năm", target_id="MH-01-11",
+               text="Mình vẫn còn lịch lúc 15 giờ thứ Sáu. Bạn muốn làm sơn gel hay tháo bộ cũ trước để mình giữ đủ thời gian?",
+               time=(now-timedelta(minutes=5)).isoformat())
     for i, dna in enumerate(["Linh", *(n for n in DNAS if n != "Linh")]):
-        yield dict(identity=names[dna], status="draft_error" if not i else "verified",
+        yield dict(identity=names[dna], slot=f"demo-{i}", status="draft_error" if not i else "verified",
+                   **({} if not i else dict(action="comment", title="Cách sắp xếp ca làm dịp lễ",
+                                             text="Mình chừa 15 phút giữa hai lịch hẹn để khách sau không phải đợi.")),
                    reason="Hết thời gian · đã thử lại" if not i else "Hoàn tất lượt minh họa",
                    run_id="demo-linh" if not i else f"run-{i+2}",
                    time=(now-timedelta(seconds=2 if not i else (i+2)*36000)).isoformat())

@@ -206,6 +206,27 @@
     </form>
   </dialog>
 
+  <dialog id="content-dialog" aria-labelledby="content-title" aria-describedby="content-context content-note">
+    <form id="content-form" class="modal-form">
+      <div>
+        <h2 id="content-title"></h2>
+        <p id="content-context" class="muted"></p>
+      </div>
+      <p id="content-note"></p>
+      <blockquote id="content-preview" dir="auto"></blockquote>
+      <div class="field" id="content-field">
+        <label for="content-text">Nội dung</label>
+        <textarea id="content-text" rows="6" dir="auto" aria-describedby="content-count content-error"></textarea>
+        <span id="content-count" class="hint"></span>
+      </div>
+      <p id="content-error" class="error-text" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="content-cancel" type="button" class="btn">Quay lại</button>
+        <button id="content-submit" type="submit" class="btn primary"></button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="confirm-dialog" aria-labelledby="confirm-title">
     <h2 id="confirm-title">Xác nhận</h2>
     <p id="confirm-text"></p>

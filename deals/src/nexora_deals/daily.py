@@ -105,7 +105,7 @@ def _run(data, note, client, policy, industry, sources, log, vietnam=()):
         if managed:
             from agentfleet_common.listener_ai import configured
             telemetry = configured('deals', note.run['id'])
-        vendors = telemetry.tasks['research'] if telemetry else settings['vendors']
+        vendors = telemetry.tasks['research'] if managed else settings['vendors']
         agent = Agent(vendors, settings.get('timeout_seconds', 900),
                       settings.get('total_seconds', 2400), log=log, telemetry=telemetry)
     except Exception as error:

@@ -42,12 +42,73 @@ def _level(status: str) -> str:
     return "unknown"
 
 
+def _redact(text: str) -> str:
+    text = re.sub(r"(?i)\b(authorization|bearer|cookie|password|(?:\w+_)?token|secret|api[_-]?key)\b[ :=]+.*", "[ẩn]", text)
+    return re.sub(r"\S+@\S+", "[ẩn]", text)
+
+
 def _text(value: object) -> str:
     if not isinstance(value, str):
         return ""
-    text = " ".join(value.split())[:300]
-    text = re.sub(r"(?i)\b(authorization|bearer|cookie|password|(?:\w+_)?token|secret|api[_-]?key)\b[ :=]+.*", "[ẩn]", text)
-    return re.sub(r"\S+@\S+", "[ẩn]", text)
+    return _redact(" ".join(value.split())[:300])
+
+
+def _body(value: object) -> str:
+    # Rotation limits posts to 950 characters. Keep paragraph breaks in the admin view.
+    if not isinstance(value, str):
+        return ""
+    return _redact("\n".join(line.strip() for line in value[:2000].splitlines()).strip())
+
+
+def checkpoint_entry(path: Path, dna: str, event: dict) -> dict | None:
+    """Match an event to the private rotation state. Never serialize this object."""
+    slot = event["slot"]
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{4}(?:-start)?(?:-dry)?", slot):
+        return None
+    checkpoint = path.with_name(slot + ".json")
+    try:
+        if checkpoint.is_symlink() or not checkpoint.is_file() or checkpoint.stat().st_size > 2_000_000:
+            return None
+        state = json.loads(checkpoint.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(state, dict) or state.get("slot") != slot:
+        return None
+    entries = state.get("entries")
+    entry = entries.get(dna) if isinstance(entries, dict) else None
+    if not isinstance(entry, dict) or entry.get("status") != event["status"]:
+        return None
+    draft = entry.get("draft")
+    if not isinstance(draft, dict) or draft.get("action") != event["action_key"]:
+        return None
+    target = draft.get("target") or {}
+    if not isinstance(target, dict) or _text(target.get("post_id")) != event["target"]:
+        return None
+    if _text(draft.get("title") or target.get("title")) != event["title"]:
+        return None
+    return entry
+
+
+def _with_content(path: Path, dna: str, entries: list[dict]) -> list[dict]:
+    # Events are newest first. Do not repeat one reply at ready, sending and verified.
+    seen = set()
+    result = []
+    for row in entries:
+        event = row.copy()  # _scan is cached. Checkpoints can appear or change independently.
+        if event["action_key"] in {"post", "comment", "reply"}:
+            key = (event["slot"] or event["run_id"], event["action_key"], event["target"], event["title"])
+            if not key[0] or key not in seen:
+                if not event["content"]:
+                    entry = checkpoint_entry(path, dna, event)
+                    if entry:
+                        event["content"] = _body(entry["draft"].get("text"))
+                seen.add(key)
+            else:
+                event.pop("content")
+        else:
+            event.pop("content")
+        result.append(event)
+    return result
 
 
 def _identities(accounts: list[dict]) -> dict[str, str]:
@@ -102,6 +163,7 @@ def _scan(path: Path, version: tuple, day: date, identities: tuple) -> tuple:
                 title = " · ".join(filter(None, map(_text, candidates[:5])))[:500]
             item = dict(time=local.isoformat(), status=status, level=_level(status),
                         result=RESULTS.get(status, status), action=ACTIONS.get(action, action),
+                        action_key=action, content=_body(event.get("text")),
                         run_id=_text(event.get("run_id")), slot=_text(event.get("slot")), title=title,
                         reason=_text(event.get("reason")), target=_text(event.get("target_id")),
                         related=_text(event.get("related_id")))
@@ -153,7 +215,7 @@ def activity_bots(accounts: list[dict], path: Path | None, day: date, selected: 
                             (("events", "Sự kiện"), ("verified", "Đã xác minh"), ("skip", "Bỏ lượt"), ("errors", "Lỗi"))],
                    history=history, attention=[])
         if bot_id == selected:
-            bot["events"] = entries
+            bot["events"] = _with_content(path, dna, entries) if path else []
             bot["event_count"] = totals["events"]
         bots.append(bot)
     return bots, readable

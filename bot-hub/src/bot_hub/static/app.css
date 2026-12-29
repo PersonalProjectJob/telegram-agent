@@ -158,6 +158,23 @@ header {
 .event .top .status { margin-left: auto; }
 .event .event-meta { color: var(--fg-muted); font-size: var(--t-xs); }
 .event p { margin-top: 3px; }
+.event-content {
+  margin-block: var(--sp-2); padding: var(--sp-3) var(--sp-4);
+  background: var(--muted); border-inline-start: 3px solid var(--link); border-radius: 4px 12px 12px 4px;
+}
+.event-content strong { color: var(--link); font-size: var(--t-sm); }
+.event-content blockquote {
+  margin: var(--sp-1) 0 0; max-width: 72ch; color: var(--fg); line-height: 1.55;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.content-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2);
+  margin-top: var(--sp-2); color: var(--fg-muted); font-size: var(--t-xs);
+}
+.content-actions .btn { color: var(--link); }
+.content-actions [data-content-action="withdraw"], .content-actions[data-state="failed"] { color: var(--s-error); }
+.content-actions span { flex: 1 1 14rem; }
+.content-actions[data-state="withdrawn"] { margin-top: var(--sp-1); font-style: italic; }
 @media (max-width: 1099px) {
   #sidebar { --sidebar: 292px; background: var(--overlay); }
   #nav-close { display: inline-flex; }
@@ -395,6 +412,17 @@ dialog { width: min(720px, calc(100vw - 24px)); padding: var(--sp-5); background
 dialog::backdrop { background: #10182b70; backdrop-filter: blur(6px); }
 dialog h2 { margin-bottom: var(--sp-3); }
 dialog textarea { width: 100%; font-size: var(--t-sm); }
+#content-dialog { width: min(520px, calc(100vw - 24px)); overflow-wrap: anywhere; }
+#content-title { margin-bottom: var(--sp-1); font-size: var(--t-lg); }
+#content-form { grid-template-columns: minmax(0, 1fr); }
+#content-text { padding: var(--sp-3); resize: vertical; max-height: 36dvh; font-size: var(--t-md); }
+#content-count { justify-self: end; font-variant-numeric: tabular-nums; }
+#content-text[aria-invalid="true"] + #content-count { color: var(--s-error); }
+#content-error:empty { display: none; }
+#content-preview {
+  margin: 0; padding: var(--sp-3); white-space: pre-wrap; background: var(--muted);
+  max-height: 36dvh; overflow: auto; border-radius: 12px;
+}
 #report-text { max-height: 60dvh; font: 400 var(--t-sm)/1.6 var(--font-mono); resize: vertical; }
 .modal-form { display: grid; gap: var(--sp-3); }
 .modal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }

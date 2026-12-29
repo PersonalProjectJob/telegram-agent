@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import socket
+import sqlite3
 import threading
 import time
 from http import HTTPStatus
@@ -15,6 +16,7 @@ from .ai_gateway import Gateway, Fault, ERRORS
 from .activity import valid_bot_id, valid_day
 from .community_admin import CommunityAdmin
 from .community_activity import activity_bots
+from .content_actions import ContentActions, ContentError
 from .config import Config, ConfigError, is_loopback, parse_bind
 from .deals_admin import DealsAdmin
 from .hub import Hub
@@ -65,6 +67,7 @@ class HubServer(ThreadingHTTPServer):
         self.started_at = time.monotonic()
         self.hub = hub or Hub(config)
         self.ai = Gateway(config)
+        self.content_actions = ContentActions(config.demo)
         self.deals_admin: DealsAdmin | None = None
         self.community_admin: CommunityAdmin | None = None
         self.audit_log: admin_ops.AuditLog | None = None
@@ -94,6 +97,10 @@ class HubServer(ThreadingHTTPServer):
         self.allowed_hosts = {f"{name}:{port}" for name in names}
         if port == 80:
             self.allowed_hosts |= names
+
+    def server_close(self):
+        super().server_close()
+        self.content_actions.close()
 
     def process_request(self, request, client_address) -> None:
         if len(self.open) >= MAX_CONNECTIONS:
@@ -232,6 +239,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     accounts = community.activity_accounts()
                     bots, readable = activity_bots(accounts, community.events_path, day, params.get("persona", [""])[0])
+                    self.server.content_actions.decorate(community.events_path, accounts, bots)
                 except (OSError, ValueError, RecursionError):
                     bots = []
                 if bots:
@@ -441,6 +449,20 @@ class Handler(BaseHTTPRequestHandler):
         if not ok:
             return self._error(400, "JSON không hợp lệ.")
 
+        if method == "POST" and path == "/api/community/content":
+            community = self.server.community_admin
+            if not community or not community.events_path:
+                return self._error(405, "Chưa bật quản trị nội dung Community.")
+            try:
+                message = self.server.content_actions.submit(community, payload, self.server.hub.today())
+            except ContentError as error:
+                self._audit("content:rejected", "community", False, str(error))
+                return self._error(error.status, str(error))
+            except (OSError, ValueError, sqlite3.Error):
+                self._audit("content:error", "community", False, "Không thể cập nhật nội dung")
+                return self._error(503, "Chưa thể xử lý yêu cầu. Hãy làm mới nhật ký.")
+            self._audit("content:" + payload["operation"], payload["bot"] + "/" + payload["slot"], True, message)
+            return self._json(200, {"message": message})
         if method == "POST" and path in ("/api/ai/assignments","/api/ai/rollback","/api/ai/refresh"):
             if not isinstance(payload,dict):
                 return self._error(400,ERRORS[400])
