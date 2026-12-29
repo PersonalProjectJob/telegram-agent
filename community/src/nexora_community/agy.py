@@ -102,9 +102,43 @@ def guard(seconds: int) -> str | None:
         return "Source Mirror check unavailable: " + type(exc).__name__
 
 
-def call(prompt: str, stop: threading.Event):
+# One CLI process handles one run, including its parallel workers and retries.
+RUN_ID = None
+TELEMETRY = None
+OBSERVED = set()
+
+
+def begin_run(run_id):
+    global RUN_ID, TELEMETRY
+    RUN_ID, TELEMETRY = run_id, None
+    OBSERVED.clear()
+    if os.environ.get("LISTENER_AI_CONFIG"):
+        from agentfleet_common.listener_ai import configured
+        TELEMETRY = configured("community", run_id)
+
+
+def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
+    if stop.is_set():
+        raise RuntimeError("guard_stop")
+    choice = TELEMETRY.tasks[task][0] if TELEMETRY else None
+    attempt = TELEMETRY.attempt(task, choice, dna) if choice else None
+    outcome = "error"
+    try:
+        response = _invoke(prompt, stop, choice["model"] if choice else MODEL, attempt)
+        outcome = "ok"
+        return response
+    except RuntimeError as error:
+        if str(error) == "timeout":
+            outcome = "timeout"
+        raise
+    finally:
+        if attempt:
+            attempt.finish(outcome)
+
+
+def _invoke(prompt, stop, model, attempt):
     cmd = [
-        CLI, "-p", prompt, "--model", MODEL, "--mode", "plan", "--sandbox",
+        CLI, "-p", prompt, "--model", model, "--mode", "plan", "--sandbox",
         "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "70s",
     ]
     if stop.is_set():
@@ -139,10 +173,15 @@ def call(prompt: str, stop: threading.Event):
             events.append(json.loads(line))
         except ValueError:
             continue
+    result = next((e.get("result", {}) for e in reversed(events) if e.get("event") == "result"), {})
+    if attempt:
+        attempt.observe(result)
+    observed = result.get("model")
+    if isinstance(observed, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", observed):
+        OBSERVED.add(observed)
     steps = [e.get("step_update", {}).get("step_type", "") for e in events if e.get("event") == "step_update"]
     if any(re.search(r"tool|command|shell|browser|mcp|file", step, re.I) for step in steps):
         raise RuntimeError("unexpected_tool_activity")
-    result = next((e.get("result", {}) for e in reversed(events) if e.get("event") == "result"), {})
     if proc.returncode or result.get("status") != "SUCCESS":
         hint = str(result.get("error") or "") + " " + stderr
         for code, pattern in (
@@ -172,7 +211,7 @@ def build_draft_prompt(account: dict, thread: str) -> str:
 
 
 def draft_one(account: dict, thread: str, stop: threading.Event) -> dict:
-    draft = call(build_draft_prompt(account, thread), stop)
+    draft = call(build_draft_prompt(account, thread), stop, dna=account["dna"])
     if not (
         isinstance(draft, dict)
         and set(draft) == {"action", "reason", "text"}
@@ -197,7 +236,7 @@ def review_content(thread: str, drafts: list[dict], stop: threading.Event) -> di
         "Trả một JSON object ánh xạ từng id nháp sang allow hoặc một trong ba mã vi phạm.\n"
         f"Luồng: {thread}\nNháp: {json.dumps(proposals, ensure_ascii=False)}"
     )
-    moderation = call(prompt, stop)
+    moderation = call(prompt, stop, task="review")
     if (
         not isinstance(moderation, dict)
         or set(moderation) != set(proposals)
@@ -218,7 +257,7 @@ def diagnose_similarity(thread: str, drafts: list[dict], stop: threading.Event) 
         "Nếu không có ý trùng, trả object rỗng.\n"
         f"Luồng: {thread}\nNháp: {json.dumps(proposals, ensure_ascii=False)}"
     )
-    diagnostics = call(prompt, stop)
+    diagnostics = call(prompt, stop, task="similarity")
     if not isinstance(diagnostics, dict) or not set(diagnostics) <= set(proposals):
         raise ValueError("invalid_similarity")
     for dna, row in diagnostics.items():
@@ -310,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     now = dt.datetime.now(dt.timezone.utc)
     run_id = now.strftime("%Y%m%dT%H%M%S%fZ")
+    begin_run(run_id)
     case_id = int(now.timestamp() // 21600) % len(config["cases"])
     thread = config["cases"][case_id]
     if args.verify == "ask":
@@ -334,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
             row = dict(event=name, time=dt.datetime.now().astimezone().isoformat(), run_id=run_id, **values)
             file.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    event("start", engine="agy", model=MODEL, case_id=case_id, parallel=PARALLEL, mode="draft", prompt_version=PROMPT_VERSION)
+    event("start", engine="agy", requested=TELEMETRY.tasks["draft"][0]["model"] if TELEMETRY else MODEL, case_id=case_id, parallel=PARALLEL, mode="draft", prompt_version=PROMPT_VERSION)
     deadline = started + WINDOW
 
     def paused(pause_reason, remaining):
@@ -401,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = dict(
         run_id=run_id,
         engine="agy",
-        model=MODEL,
+        model=next(iter(OBSERVED)) if len(OBSERVED) == 1 else None,
         mode="draft",
         case_id=case_id,
         total=len(accounts),

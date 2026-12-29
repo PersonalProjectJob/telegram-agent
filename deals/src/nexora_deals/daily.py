@@ -1,5 +1,6 @@
 """The unattended daily run: deals, grand openings, learned addresses, activity report."""
 import json
+import os
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -96,11 +97,23 @@ def _run(data, note, client, policy, industry, sources, log, vietnam=()):
     if report is None:
         report = _empty_report()
     counts = ', '.join(counts_parts) if counts_parts else '0 deal (không có nguồn nào được bật)'
-    settings = load(data / 'agent.json', {'vendors': []})
-    agent = Agent(settings['vendors'], settings.get('timeout_seconds', 900),
-                  settings.get('total_seconds', 2400), log=log)
-    openings, learned = Research(agent, client, Places(client, log=log), industry, policy), []
     problem = ''
+    managed = bool(os.environ.get('LISTENER_AI_CONFIG'))
+    try:
+        settings = load(data / 'agent.json', {'vendors': []})
+        telemetry = None
+        if managed:
+            from agentfleet_common.listener_ai import configured
+            telemetry = configured('deals', note.run['id'])
+        vendors = telemetry.tasks['research'] if telemetry else settings['vendors']
+        agent = Agent(vendors, settings.get('timeout_seconds', 900),
+                      settings.get('total_seconds', 2400), log=log, telemetry=telemetry)
+    except Exception as error:
+        # Research is optional. Never revert to local vendors on a managed outage.
+        problem = 'Không thể lấy cấu hình AI từ Listener.' if managed else 'Không đọc được cấu hình agent.'
+        log(f'agent setup: {type(error).__name__}')
+        agent = Agent([], log=log)
+    openings, learned = Research(agent, client, Places(client, log=log), industry, policy), []
     if agent.vendors:
         try:
             started = utc_now()
@@ -156,7 +169,9 @@ def _describe(note, report, openings, learned, agent, problem, files):
     if files:
         attend('action', f'{len(files)} file chờ import vào Nexora Admin: ' + ', '.join(files),
                'Chạy lệnh check, rồi Imported Deals → Import Batches → Upload file.')
-    if not agent.vendors:
+    if problem and not agent.vendors:
+        attend('action', problem, 'Kiểm tra kết nối và cấu hình AI trước khi thử lại.')
+    elif not agent.vendors:
         attend('action', 'Chưa chọn tài khoản OAuth cho agent nên chưa tìm Grand Opening.',
                'Đăng nhập Codex, Claude hoặc agy, rồi khai báo trong agent.json.')
     elif problem:

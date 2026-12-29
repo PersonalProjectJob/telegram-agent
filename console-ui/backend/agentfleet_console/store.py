@@ -350,6 +350,10 @@ class Store:
             try:services[id]=self.public(id)
             except (APIError,OSError,ValueError,KeyError):services[id]=self.unavailable(id,'Service configuration is unavailable.')
         result={'contractVersion':1,'descriptors':self.registry.public(),'services':services,'history':self.history(),'host':{'mode':'installed' if self.installed else 'local','label':'Installed host' if self.installed else 'Local files','platform':sys.platform,'canApply':any(s['canApply'] for s in services.values())}}
+        # Link only. The legacy runtime summary is never an input to the Listener ledger.
+        hub = os.environ.get("BOT_HUB_ORIGIN", "")
+        if re.fullmatch(r"(?:https://[a-zA-Z0-9.-]+|http://(?:127\.0\.0\.1|localhost))(?::[0-9]{1,5})?", hub):
+            result["host"]["botHub"] = hub
         if len(json.dumps(result,ensure_ascii=False).encode())>1024*1024:raise APIError('contract_limit','Console contract exceeds its supported size.',503)
         return result
     def usage(self,id=None):

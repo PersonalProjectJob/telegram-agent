@@ -115,6 +115,7 @@ flowchart TD
 
 ## Related Documentation
 
+- [Proposed Bot Hub UX and shared Listener resources plan (Vietnamese)](../nexora-bot-hub-unified/00-master/nexora-bot-hub-unified-noissue_master-vi_261228_v1.0.0.md)
 - [Bot Hub operating guide](../../bot-hub/README.md)
 - [Nexora Community operating guide](../../community/README.md)
 - [Nexora Deals operating guide](../../deals/README.md)

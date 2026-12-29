@@ -1,0 +1,63 @@
+/* Listener Admin v2.1.1 • Bot AI v1 */
+.ai-section { min-width:0; }
+.ai-section > * + *, .ai-account, .ai-grid, .ai-call { border-top:1px solid var(--border); }
+.ai-block, .ai-grid, .ai-account, .ai-call, .ai-filters, .ai-stats, .ai-charts {
+  display:grid; gap:12px; min-width:0; align-items:center;
+}
+.ai-section > *, .ai-save, .ai-stats > div { padding:14px 16px; }
+.ai-head, .ai-line, .ai-save {
+  display:flex; align-items:center; flex-wrap:wrap; gap:10px; min-width:0;
+}
+.ai-head, .ai-line { justify-content:space-between; }
+.ai-head h2 { font-size:var(--t-sm); }
+.ai-block { gap:5px; grid-template-columns:minmax(0,1fr); }
+.ai-block small, .ai-line small, .ai-filters small, .ai-stats small { font-size:var(--t-xs); }
+.ai-grid { grid-template-columns:1fr 1.25fr 1fr 1.25fr; }
+.ai-account { grid-template-columns:1fr 1fr 2fr 1fr; padding:12px 0 0 20px; margin-top:10px; }
+.ai-provider > strong { text-transform:capitalize; }
+.ai-account + .ai-account { padding-top:12px; }
+.ai-pill { font-size:var(--t-xs); font-weight:650; padding:4px 10px; border-radius:99px; background:var(--muted); width:fit-content; }
+.ai-pill.good, .ai-section progress.good, #ai-picker progress.good { color:var(--s-ok); }
+.ai-pill.warn, .ai-section progress.warn, #ai-picker progress.warn { color:var(--s-warn); }
+.ai-pill.bad, .ai-section progress.bad, #ai-picker progress.bad { color:var(--s-error); }
+.ai-pill:is(.good,.warn,.bad) { background:color-mix(in srgb,currentColor 10%,transparent); }
+.ai-section progress, #ai-picker progress { width:100%; height:7px; border:0; border-radius:8px; overflow:hidden; color:var(--link); accent-color:currentColor; background:var(--muted); }
+.ai-section progress::-webkit-progress-bar, #ai-picker progress::-webkit-progress-bar { background:transparent; }
+.ai-section progress::-webkit-progress-value, #ai-picker progress::-webkit-progress-value { background:currentColor; border-radius:8px; }
+.ai-select { justify-content:space-between; border-radius:12px; text-align:left; }
+.ai-select::after { content:""; flex:none; width:7px; height:7px; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg); }
+.ai-labels { font-size:var(--t-xs); color:var(--fg-muted); background:var(--well); }
+#ai-picker { width:min(540px, calc(100vw - 24px)); max-height:85dvh; overflow:auto; }
+#ai-picker > * + * { display:block; margin-top:12px; }
+#ai-picker input { width:100%; }
+#ai-picker .ai-choice { width:100%; border-radius:14px; text-align:left; margin:6px 0; }
+.ai-choice .ai-block { width:100%; }
+.ai-save { position:sticky; bottom:env(safe-area-inset-bottom,0); background:var(--overlay); box-shadow:0 4px 24px var(--shadow); justify-content:flex-end; }
+.ai-save strong { margin-right:auto; }
+#confirm-text { white-space:pre-line; overflow-wrap:anywhere; }
+.ai-stats { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.ai-stats > div { display:grid; gap:4px; border-radius:18px; background:linear-gradient(155deg,var(--shine),transparent 70%),var(--card); box-shadow:inset 0 1px var(--rim),0 7px 18px -9px var(--shadow); }
+.ai-stats strong { font-size:1.25rem; }
+.ai-stats small:first-child { text-transform:uppercase; font-weight:700; }
+.ai-charts { grid-template-columns:repeat(3,minmax(0,1fr)); align-items:start; }
+.ai-charts section { max-height:300px; overflow:auto; }
+.ai-filters { grid-template-columns:repeat(5,minmax(0,1fr)); align-items:end; }
+.ai-filters label { display:grid; gap:4px; min-width:0; }
+.ai-filters select { width:100%; }
+.ai-call { grid-template-columns:1.2fr 1fr .8fr 1.4fr auto; }
+.ai-line button[aria-pressed=true] { background:var(--link); color:var(--on-light); }
+#ai-overview { display:grid;gap:8px; }
+#ai-overview a { width:100%; border-radius:14px; }
+#sidebar { overflow-y:auto; }
+@media(max-width:1100px) {
+  .ai-stats,.ai-account,.ai-call,.ai-grid,.ai-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ai-labels { display:none; }
+  .ai-charts { grid-template-columns:minmax(0,1fr); }
+}
+@media(max-width:560px) {
+  .ai-grid,.ai-call,.ai-account { grid-template-columns:minmax(0,1fr); }
+  .ai-section > *, .ai-stats > div { padding:12px; }
+  .ai-account { padding-left:8px; }
+  .ai-line,.ai-head { gap:6px; }
+  .ai-line button { padding-inline:12px; }
+}

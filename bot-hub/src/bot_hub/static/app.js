@@ -4,8 +4,8 @@
 const REFRESH_MS = 30000;
 const TZ = 'Asia/Ho_Chi_Minh';
 const ICONS = { error: '✕', action: '!', stale: '◷', stopped: '■', warning: '▲', ok: '✓', unknown: '?' };
-const RUN_ICONS = { ok: '✓', warning: '!', failed: '✕', running: '›', unreadable: '?', none: '·' };
-const RUN_LABELS = { ok: 'thành công', warning: 'cảnh báo', failed: 'lỗi', running: 'đang chạy', unreadable: 'không đọc được', none: 'không chạy' };
+const RUN_ICONS = { unknown: '?', ok: '✓', warning: '!', failed: '✕', running: '›', unreadable: '?', none: '·' };
+const RUN_LABELS = { unknown: 'chưa rõ', ok: 'thành công', warning: 'cảnh báo', failed: 'lỗi', running: 'đang chạy', unreadable: 'không đọc được', none: 'không chạy' };
 const LEVELS = { action: 'Cần xử lý', warning: 'Cảnh báo', info: 'Ghi chú' };
 const LEVEL_STATUS = { action: 'action', warning: 'warning', info: 'unknown' };
 const TAB_LABELS = {
@@ -18,7 +18,7 @@ const TAB_LABELS = {
   community_runtime: 'Cài đặt hoạt động',
 };
 const VALID_TABS = new Set(Object.keys(TAB_LABELS));
-const VALID_ADMIN_TABS = new Set(['health', 'schedules', 'audit', 'password']);
+const VALID_ADMIN_TABS = new Set(['ai', 'costs', 'keys', 'health', 'schedules', 'audit', 'password']);
 const SCHEDULE_PRESETS = [
   ['', 'Chọn nhanh mẫu lịch…'],
   ['*-*-* 06:00:00 Asia/Ho_Chi_Minh', 'Hằng ngày 06:00'],
@@ -31,7 +31,7 @@ const SCHEDULE_PRESETS = [
 ];
 
 const $ = (id) => document.getElementById(id);
-const state = { day: '', q: '', s: '', bot: '', tab: 'overview', admin: '' };
+const state = { scope: '', day: '', q: '', s: '', bot: '', tab: 'overview', admin: '' };
 let overview = null;
 let detail = null;
 let lastOk = 0;
@@ -108,6 +108,7 @@ function askConfirm(title, text, label, danger, onOk) {
 }
 
 const format = (options) => new Intl.DateTimeFormat('vi-VN', { timeZone: TZ, ...options });
+const eventTime = format({ hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 const timeFormat = format({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const dayFormat = format({ day: '2-digit', month: '2-digit' });
 const dayMonth = (moment) => {
@@ -160,14 +161,31 @@ function rowNode(bot) {
       statusNode(bot.status, bot.status_label),
       el('span', { class: 'reason' }, bot.reason),
       el('span', { class: 'times' },
-        el('span', null, `Chạy: ${when(bot.last_run?.started_at)}`),
-        el('span', null, bot.next_run ? `Tiếp: ${when(bot.next_run)}` : bot.schedule || 'Tiếp: chưa rõ')),
+        el('span', null, `${bot.dna ? 'Gần nhất' : 'Chạy'}: ${when(bot.last_run?.started_at)}`),
+        el('span', null, bot.dna ? bot.account_type : bot.next_run ? `Tiếp: ${when(bot.next_run)}` : bot.schedule || 'Tiếp: chưa rõ')),
       el('span', { class: 'metrics' }, bot.metrics.slice(0, 4).map((m) => el('span', null, `${m.label} `, el('b', null, metricText(m))))),
       stripNode(bot.history)));
 }
 
 function renderList() {
   if (!overview) return;
+  const dna = overview.scope === 'dna';
+  const services = !dna && overview.management?.community_bot;
+  $('demo').hidden = !overview.demo;
+  $('scope').hidden = !overview.management?.community_bot;
+  for (const button of $('scope').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.scope === overview.scope));
+  }
+  $('total-count').previousElementSibling.textContent = services ? 'Tổng dịch vụ' : 'Tổng số bot';
+  $('error-count').previousElementSibling.textContent = services ? 'Dịch vụ lỗi' : 'Bot lỗi';
+  $('total-count').textContent = overview.bots.length;
+  for (const status of ['ok', 'error']) {
+    $(status + '-count').textContent = overview.bots.filter(bot => bot.status === status).length;
+  }
+  for (const tile of document.querySelectorAll('[data-filter]')) {
+    tile.setAttribute('aria-pressed', String(!state.q && tile.dataset.filter === state.s));
+  }
+  $('todo-title').textContent = `Cần xử lý (${overview.todo.length})`;
   const todo = overview.todo.length
     ? overview.todo.map((item, index) => el('li', { 'data-key': `${item.bot}:${item.kind}:${index}` },
       el('button', { type: 'button', 'data-bot': item.bot, 'data-focus': `todo:${item.bot}:${index}` },
@@ -183,9 +201,13 @@ function renderList() {
   patch($('rows'), shown.map(rowNode));
   $('empty').hidden = shown.length > 0;
   $('empty').textContent = overview.bots.length ? 'Không có bot khớp bộ lọc.' : 'Chưa có bot nào. Thêm bot theo hướng dẫn trong README.';
-  $('bots-title').textContent = shown.length === overview.bots.length ? `Bot (${shown.length})` : `Bot (${shown.length}/${overview.bots.length})`;
-  $('banner').hidden = overview.activity_readable;
-  $('banner').textContent = 'Không đọc được thư mục hoạt động. Kiểm tra activity_dir trong config.';
+  const title = services ? 'Dịch vụ' : 'Bot';
+  const count = shown.length === overview.bots.length ? shown.length : `${shown.length}/${overview.bots.length}`;
+  $('bots-title').textContent = `${title} (${count})`;
+  $('banner').hidden = !overview.scope_warning && overview.activity_readable;
+  $('banner').textContent = overview.scope_warning || (dna
+    ? 'Không đọc được nhật ký Community. Kiểm tra events_path trong cấu hình.'
+    : 'Không đọc được thư mục hoạt động. Kiểm tra activity_dir trong config.');
 }
 
 function panel(title, key, ...children) {
@@ -230,7 +252,7 @@ function headerNodes(bot) {
     el('div', { class: 'head' }, el('h2', { id: 'detail-title', tabindex: '-1', 'data-focus': 'title' }, bot.name), statusNode(bot.status, bot.status_label)),
     el('p', null, bot.reason),
     bot.next_step ? el('p', { class: 'muted' }, `Việc tiếp theo: ${bot.next_step}`) : null,
-    bot.description ? el('p', { class: 'muted' }, bot.description) : null,
+    bot.description ? el('p', { class: 'muted' }, [bot.description, bot.account_type].filter(Boolean).join(' · ')) : null,
     el('ul', { class: 'meta' },
       el('li', null, `Ngày ${shortDay(bot.day)}${past ? ' (xem lại)' : ''}`),
       bot.schedule ? el('li', null, `Lịch: ${bot.schedule}`) : null,
@@ -241,16 +263,38 @@ function headerNodes(bot) {
     tabBar(bot));
 }
 
+function eventPanel(bot) {
+  const rows = bot.events.map((event, index) => {
+    const refs = [event.slot && `Lượt ${event.slot}`, event.target && `Bài ${event.target}`,
+      event.related && `Liên quan ${event.related}`].filter(Boolean);
+    return el('article', { class: 'run event', 'data-key': `${event.time}:${event.status}:${index}` },
+      el('div', { class: 'top' },
+        el('time', { datetime: event.time }, eventTime.format(new Date(event.time))),
+        event.action ? el('b', null, event.action) : null,
+        statusNode(event.level, event.result, event.level === 'unknown' ? '·' : null)),
+      event.title ? el('p', null, event.title) : null,
+      event.reason ? el('p', { class: 'muted' }, event.reason) : null,
+      refs.length ? el('p', { class: 'event-meta' }, refs.join(' · ')) : null,
+      event.run_id && BotAI.runLink(bot, event.run_id));
+  });
+  return panel(`Nhật ký hoạt động (${bot.event_count})`, 'activity',
+    rows.length ? rows : el('p', { class: 'muted' }, bot.reason),
+    bot.event_count > rows.length ? el('p', { class: 'muted' }, `Hiển thị ${rows.length} sự kiện mới nhất trong ngày.`) : null);
+}
+
 function overviewNodes(bot) {
+  if (bot.dna && !overview.activity_readable) return [panel('Nhật ký hoạt động', 'activity', $('banner').textContent)];
+  const metrics = bot.metrics.length ? panel('Số liệu trong ngày', 'metrics',
+    el('dl', { class: 'kv' }, bot.metrics.map((m) => el('div', null, el('dt', null, m.label), el('dd', null, metricText(m)))))) : null;
+  if (bot.dna) return [BotAI.runLink(bot), metrics, eventPanel(bot)];
   const runs = panel(`Lần chạy trong ngày (${bot.runs.length})`, 'runs', bot.runs.length ? bot.runs.map((run, index) => el('div', { class: 'run', 'data-key': `${run.id}:${run.started_at}:${bot.runs.length - index}` },
     el('div', { class: 'top' },
       statusNode(run.status === 'failed' ? 'error' : run.status === 'running' ? 'unknown' : run.status, capital(RUN_LABELS[run.status]), RUN_ICONS[run.status]),
       el('span', null, `${when(run.started_at)}${run.finished_at ? ` đến ${when(run.finished_at)}` : ''}`)),
     run.summary ? el('p', null, run.summary) : null,
+    run.id && BotAI.runLink(bot, run.id),
     el('p', { class: 'muted' }, run.agent ? `Agent: ${[run.agent.vendor, run.agent.model].filter(Boolean).join(' · ')}` : 'Không dùng agent')))
     : el('p', { class: 'muted' }, 'Không có lần chạy được ghi trong ngày này.'));
-  const metrics = bot.metrics.length ? panel('Số liệu trong ngày', 'metrics',
-    el('dl', { class: 'kv' }, bot.metrics.map((m) => el('div', null, el('dt', null, m.label), el('dd', null, metricText(m)))))) : null;
   const attention = bot.attention.length ? panel(
     bot.attention_day && bot.attention_day !== bot.day ? `Lưu ý (từ ngày ${shortDay(bot.attention_day)})` : 'Lưu ý', 'attention',
     bot.attention.map((a) => el('div', null, statusNode(LEVEL_STATUS[a.level], LEVELS[a.level], a.level === 'info' ? 'i' : null), el('p', null, a.text),
@@ -261,7 +305,9 @@ function overviewNodes(bot) {
         el('thead', null, el('tr', null, s.columns.map((c) => el('th', { scope: 'col' }, c)))),
         el('tbody', null, s.rows.map((row) => el('tr', null, row.map((cell) => el('td', null, cell))))))),
     s.hidden_rows ? el('p', { class: 'muted' }, `Còn ${s.hidden_rows} dòng không hiển thị.`) : null));
-  return [runs, attention, metrics, ...sections];
+  const community = bot.id === overview.management?.community_bot
+    ? el('button', { class: 'btn', 'data-scope': 'dna', type: 'button' }, 'Xem bot Community và nhật ký từng DNA') : null;
+  return [community, runs, attention, metrics, ...sections];
 }
 
 function renderDetailHeader() {
@@ -307,7 +353,7 @@ async function apiJson(url, options = {}) {
   if (response.status === 401) throw new Unauthorized();
   if (response.status === 404 && !options.method) return null;
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(data.error || `HTTP ${response.status}`), {status:response.status});
   return data;
 }
 
@@ -534,7 +580,7 @@ async function loadDealsConfigTab() {
         vendors,
       };
       try {
-        await apiJson('/api/deals/config', { method: 'PUT', body: JSON.stringify({ policy, crawl, agent }) });
+        await apiJson('/api/deals/config', { method: 'PUT', body: JSON.stringify({ policy, crawl, agent: cfg.managed ? undefined : agent }) });
         showToast('Đã lưu cấu hình Nexora Deals.');
         loadDealsConfigTab();
       } catch (err) {
@@ -542,6 +588,10 @@ async function loadDealsConfigTab() {
         showToast(err.message || 'Lưu cấu hình thất bại.', 'error');
       }
     });
+    if (cfg.managed) {
+      for (const input of form.querySelectorAll('.vendor-row input, [name^="ag_"]')) input.disabled = true;
+      form.querySelector('.persona-list').prepend(BotAI.managedLink());
+    }
     host.replaceChildren(form);
   } catch (error) {
     if (error instanceof Unauthorized) return showLogin();
@@ -713,7 +763,7 @@ function scheduleCard(timer, onChanged) {
     : el('span', { class: 'badge warn' }, 'Đang tắt');
   const preset = el('select', { 'aria-label': `Mẫu lịch ${timer.unit}` },
     SCHEDULE_PRESETS.map(([val, label]) => el('option', { value: val }, label)));
-  const exprInput = el('input', { type: 'text', value: timer.on_calendar, maxlength: '160', placeholder: 'vd: *-*-* 06:00:00 Asia/Ho_Chi_Minh' });
+  const exprInput = el('input', { type: 'text', 'aria-label': `Biểu thức lịch ${timer.unit}`, value: timer.on_calendar, maxlength: '160', placeholder: 'vd: *-*-* 06:00:00 Asia/Ho_Chi_Minh' });
   preset.addEventListener('change', () => { if (preset.value) exprInput.value = preset.value; });
   const persistBox = el('input', { type: 'checkbox', checked: timer.persistent ? 'true' : null });
   const previewBox = el('div', { class: 'preview-box', hidden: 'true' });
@@ -840,6 +890,7 @@ async function loadBotScheduleTab(botId, unitName) {
     host.replaceChildren(el('div', { class: 'schedule-list' }, scheduleCard(item, () => loadBotScheduleTab(botId, unitName))));
   } catch (err) {
     if (err instanceof Unauthorized) return showLogin();
+    if (state.admin !== 'schedules') return;
     host.replaceChildren(el('p', { class: 'error-text' }, err.message || 'Không tải được lịch chạy.'));
   }
 }
@@ -993,7 +1044,7 @@ async function loadCommunityRuntimeTab() {
         reply_cooldown_minutes: Number(rtForm.elements.reply_cooldown_minutes.value),
         activity_lookback_hours: Number(rtForm.elements.activity_lookback_hours.value),
         feed_pages: Number(rtForm.elements.feed_pages.value),
-        agy_model: rtForm.elements.agy_model.value.trim(),
+        agy_model: rt.managed ? undefined : rtForm.elements.agy_model.value.trim(),
         priority_dnas: [...rtForm.querySelectorAll('input[name="priority_dna"]:checked')].map((n) => n.value),
         comment_disabled_posts: disabled,
       };
@@ -1007,6 +1058,10 @@ async function loadCommunityRuntimeTab() {
       }
     });
 
+    if (rt.managed) {
+      rtForm.elements.agy_model.disabled = resetRtBtn.disabled = true;
+      rtForm.elements.agy_model.after(BotAI.managedLink());
+    }
     const rtCard = panel('Tham số hoạt động (runtime-config.json)', 'cr-form', rtForm);
 
     // 3. Community timers
@@ -1034,11 +1089,11 @@ function loadActiveTab(bot) {
   else if (state.tab === 'community_runtime') loadCommunityRuntimeTab();
 }
 
-function meterNode(percent) {
+function meterNode(percent, label) {
   const cls = percent >= 90 ? 'meter-bar error' : percent >= 75 ? 'meter-bar warn' : 'meter-bar';
   const bar = el('div', { class: cls });
   bar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
-  return el('div', { class: 'meter', role: 'progressbar', 'aria-valuenow': String(Math.round(percent)), 'aria-valuemin': '0', 'aria-valuemax': '100' }, bar);
+  return el('div', { class: 'meter', role: 'progressbar', 'aria-label': label, 'aria-valuenow': String(Math.round(percent)), 'aria-valuemin': '0', 'aria-valuemax': '100' }, bar);
 }
 
 async function loadAdminHealth() {
@@ -1046,17 +1101,18 @@ async function loadAdminHealth() {
   host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải tình trạng hệ thống…'));
   try {
     const h = await apiJson('/api/admin/health');
-    if (state.admin !== 'health' || !h) return;
+    if (state.admin !== 'health') return;
+    if (!h) throw new Error('Không có dữ liệu hệ thống.');
     const smBadge = h.source_mirror.state === 'idle'
       ? el('span', { class: 'badge ok' }, 'Rảnh')
       : h.source_mirror.state === 'busy'
         ? el('span', { class: 'badge warn' }, 'Đang bận')
         : el('span', { class: 'badge' }, 'Chưa rõ');
-    const pauseBtn = el('button', { type: 'button', class: 'btn danger' }, 'Tạm dừng khẩn cấp toàn bộ bot');
+    const pauseBtn = el('button', { type: 'button', class: 'btn danger' }, 'Tạm dừng tất cả bot');
     pauseBtn.addEventListener('click', () => {
       askConfirm(
-        'Tạm dừng khẩn cấp toàn bộ bot',
-        'Thao tác này sẽ TẮT (disable) và DỪNG (stop) tất cả bot/timer scope user đang được phép điều khiển (bao gồm Nexora Deals, Community Live và Community Draft). Không dừng Bot Hub. Tiếp tục?',
+        'Tạm dừng tất cả bot',
+        'Các bot và lịch chạy được phép điều khiển sẽ dừng và bị vô hiệu hóa cho đến khi bạn bật lại. Bot Hub và dịch vụ hệ thống vẫn hoạt động. Tiếp tục?',
         'Tạm dừng tất cả',
         true,
         async () => {
@@ -1071,16 +1127,13 @@ async function loadAdminHealth() {
         },
       );
     });
-    const refreshBtn = el('button', { type: 'button', class: 'btn sm' }, 'Làm mới');
-    refreshBtn.addEventListener('click', loadAdminHealth);
     host.replaceChildren(
-      el('div', { class: 'toolbar' }, refreshBtn),
       el('div', { class: 'health-grid' },
         el('div', { class: 'health-card' },
           el('span', { class: 'k' }, 'Máy chủ'),
           el('span', { class: 'v' }, h.hostname),
-          el('span', { class: 'muted' }, `${h.platform} · Bind: ${h.bind}`),
-          el('span', { class: 'muted' }, `Uptime máy: ${formatDuration(h.uptime_seconds)} · Bot Hub: ${formatDuration(h.hub_uptime_seconds)}`)),
+          el('span', { class: 'muted' }, `${h.platform} · ${h.bind}`),
+          el('span', { class: 'muted' }, `Thời gian hoạt động: ${formatDuration(h.uptime_seconds)} · Bot Hub: ${formatDuration(h.hub_uptime_seconds)}`)),
         el('div', { class: 'health-card' },
           el('span', { class: 'k' }, `CPU (${h.cpu.cores} luồng)`),
           el('span', { class: 'v' }, `${h.cpu.load_1m}`),
@@ -1088,12 +1141,12 @@ async function loadAdminHealth() {
         el('div', { class: 'health-card' },
           el('span', { class: 'k' }, 'RAM'),
           el('span', { class: 'v' }, h.memory.total_mb ? `${h.memory.used_percent}%` : '—'),
-          h.memory.total_mb ? meterNode(h.memory.used_percent) : null,
+          h.memory.total_mb ? meterNode(h.memory.used_percent, 'RAM đã dùng') : null,
           el('span', { class: 'muted' }, h.memory.total_mb ? `Đã dùng ${h.memory.used_mb} / ${h.memory.total_mb} MB (còn ${h.memory.available_mb} MB)` : 'Không đọc được /proc/meminfo')),
         el('div', { class: 'health-card' },
           el('span', { class: 'k' }, `Ổ đĩa (${h.disk.path})`),
           el('span', { class: 'v' }, `${h.disk.used_percent}%`),
-          meterNode(h.disk.used_percent),
+          meterNode(h.disk.used_percent, 'Ổ đĩa đã dùng'),
           el('span', { class: 'muted' }, `Còn trống ${h.disk.free_gb} / ${h.disk.total_gb} GB`)),
         el('div', { class: 'health-card' },
           el('span', { class: 'k' }, 'NailHub Source Mirror'),
@@ -1102,13 +1155,14 @@ async function loadAdminHealth() {
         el('div', { class: 'health-card' },
           el('span', { class: 'k' }, 'Bảo mật & Lịch'),
           el('span', { class: 'v' }, h.auth_enabled ? 'Đã bật mật khẩu' : 'Loopback'),
-          el('span', { class: 'muted' }, `${h.controllable_timers || 0} timer có thể quản lý lịch`))),
+          el('span', { class: 'muted' }, `${h.controllable_timers || 0} lịch chạy có thể quản lý`))),
       el('div', { class: 'danger-zone' },
         el('h3', null, 'Tạm dừng khẩn cấp'),
-        el('p', { class: 'muted' }, 'Tắt và dừng toàn bộ bot/timer scope user đang được quản lý (không tắt Bot Hub và không đụng dịch vụ scope system).'),
+        el('p', { class: 'muted' }, 'Dừng các bot và tắt lịch chạy thuộc tài khoản đang quản lý. Bot Hub và các dịch vụ hệ thống vẫn hoạt động.'),
         el('div', null, pauseBtn)));
   } catch (err) {
     if (err instanceof Unauthorized) return showLogin();
+    if (state.admin !== 'health') return;
     host.replaceChildren(el('p', { class: 'error-text' }, err.message || 'Không tải được tình trạng máy chủ.'));
   }
 }
@@ -1126,45 +1180,51 @@ async function loadAdminSchedules() {
         : el('p', { class: 'muted' }, 'Chưa có timer nào được phép quản lý.'));
   } catch (err) {
     if (err instanceof Unauthorized) return showLogin();
+    if (state.admin !== 'schedules') return;
     host.replaceChildren(el('p', { class: 'error-text' }, err.message || 'Không tải được lịch chạy.'));
   }
 }
 
 async function loadAdminAudit() {
   const host = $('admin-panel');
+  const query = $('audit-search')?.value || '';
   host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải nhật ký thao tác…'));
   try {
     const data = await apiJson('/api/admin/audit?limit=150');
     if (state.admin !== 'audit') return;
     const entries = data?.entries || [];
     const searchInput = el('input', { type: 'search', placeholder: 'Lọc theo hành động, IP, đối tượng…', 'aria-label': 'Lọc nhật ký thao tác' });
-    const refreshBtn = el('button', { type: 'button', class: 'btn sm' }, 'Làm mới');
-    refreshBtn.addEventListener('click', loadAdminAudit);
+    searchInput.id = 'audit-search';
+    searchInput.value = query;
+    const columns = ['Thời gian', 'IP', 'Hành động', 'Đối tượng', 'Kết quả', 'Chi tiết'];
     const tbody = el('tbody');
     const renderRows = () => {
       const q = searchInput.value.trim().toLocaleLowerCase('vi');
       const shown = entries.filter((e) => !q || `${e.client} ${e.action} ${e.target} ${e.summary}`.toLocaleLowerCase('vi').includes(q));
-      tbody.replaceChildren(...shown.map((e) => el('tr', null,
-        el('td', null, when(e.time)),
-        el('td', null, e.client || '—'),
-        el('td', null, e.action || '—'),
-        el('td', null, e.target || '—'),
-        el('td', null, e.ok ? el('span', { class: 'badge ok' }, 'OK') : el('span', { class: 'badge error' }, 'Lỗi')),
-        el('td', null, e.summary || ''))));
+      if (!shown.length) {
+        tbody.replaceChildren(el('tr', null, el('td', { colspan: 6 }, 'Không có thao tác phù hợp.')));
+        return;
+      }
+      tbody.replaceChildren(...shown.map((e) => {
+        const result = e.ok ? el('span', { class: 'badge ok' }, 'OK') : el('span', { class: 'badge error' }, 'Lỗi');
+        const values = [when(e.time), e.client, e.action, e.target, result, e.summary];
+        return el('tr', null, values.map((value, i) => el('td', { 'data-label': columns[i] }, value || '—')));
+      }));
     };
     searchInput.addEventListener('input', renderRows);
     renderRows();
     host.replaceChildren(
       panel(`Nhật ký thao tác (${entries.length})`, 'audit-panel',
-        el('div', { class: 'tools' }, searchInput, refreshBtn),
+        el('div', { class: 'tools' }, searchInput),
         entries.length
           ? el('div', { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Nhật ký thao tác' },
             el('table', null,
-              el('thead', null, el('tr', null, ['Thời gian', 'IP', 'Hành động', 'Đối tượng', 'Kết quả', 'Chi tiết'].map((h) => el('th', { scope: 'col' }, h)))),
+              el('thead', null, el('tr', null, columns.map((h) => el('th', { scope: 'col' }, h)))),
               tbody))
           : el('p', { class: 'muted' }, 'Chưa có thao tác nào được ghi nhận.')));
   } catch (err) {
     if (err instanceof Unauthorized) return showLogin();
+    if (state.admin !== 'audit') return;
     host.replaceChildren(el('p', { class: 'error-text' }, err.message || 'Không tải được nhật ký thao tác.'));
   }
 }
@@ -1208,19 +1268,76 @@ function loadAdminPassword() {
   host.replaceChildren(panel('Đổi mật khẩu Bot Hub', 'pw-panel', form));
 }
 
+const drawer = matchMedia('(max-width: 1099px)');
+let collapsed = preference('sidebar') === 'closed';
+let menuOpen = false;
+
+function preference(key) {
+  try { return localStorage.getItem('bot-hub.' + key); }
+  catch { return null; }
+}
+
+function remember(key, value) {
+  try { localStorage.setItem('bot-hub.' + key, value); }
+  catch { /* Settings still work for this session without storage. */ }
+}
+
+function setTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').title = dark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối';
+  $('theme').setAttribute('aria-label', $('theme').title);
+}
+
+function renderNavigation() {
+  const modal = Boolean(overview && drawer.matches && menuOpen);
+  document.querySelector('.skip').inert = modal;
+  const visible = Boolean(overview && (drawer.matches ? menuOpen : !collapsed));
+  $('sidebar').hidden = !visible;
+  $('scrim').hidden = !modal;
+  $('workspace').inert = modal;
+  $('nav-toggle').hidden = !overview;
+  $('nav-toggle').setAttribute('aria-expanded', String(visible));
+  $('nav-toggle').title = visible ? 'Thu gọn thanh điều hướng' : 'Mở thanh điều hướng';
+  document.body.classList.toggle('with-sidebar', visible && !modal);
+  document.body.classList.toggle('menu-open', modal);
+}
+
+function closeMenu() {
+  if (!menuOpen) return;
+  menuOpen = false;
+  renderNavigation();
+  $('nav-toggle').focus();
+}
+
 function renderAdminView() {
+  if (!overview) return;
+  const enabled = Boolean(overview.management?.enabled);
+  if (!enabled && state.admin && !BotAI.tabs.includes(state.admin)) {
+    state.admin = '';
+    writeHash(false);
+  }
   const open = Boolean(state.admin);
+  $('admin-nav').hidden = $('manage-nav').hidden = !enabled;
   $('admin-view').hidden = !open;
-  if (overview) $('main').hidden = open;
-  document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
-    btn.setAttribute('aria-selected', String(btn.dataset.adminTab === state.admin));
-  });
+  $('main').hidden = open;
+  $('daybar').hidden = open;
+  $('refresh').hidden = open;
+  $('reload').hidden = ['schedules', 'password'].includes(state.admin);
+  for (const btn of document.querySelectorAll('[data-admin-tab]')) {
+    if (btn.dataset.adminTab === state.admin) {
+      btn.setAttribute('aria-current', 'page');
+      $('location').textContent = $('page-title').textContent = btn.textContent;
+    } else btn.removeAttribute('aria-current');
+  }
   if (!open) $('admin-panel').replaceChildren();
+  renderNavigation();
 }
 
 function loadAdminTab() {
+  if (!overview) return;
   renderAdminView();
-  if (state.admin === 'health') loadAdminHealth();
+  if (BotAI.tabs.includes(state.admin)) BotAI.load();
+  else if (state.admin === 'health') loadAdminHealth();
   else if (state.admin === 'schedules') loadAdminSchedules();
   else if (state.admin === 'audit') loadAdminAudit();
   else if (state.admin === 'password') loadAdminPassword();
@@ -1254,12 +1371,17 @@ function setFailed(value) {
 }
 
 function showLogin() {
+  BotAI.clear();
   clearTimeout(timer);
   sequence += 1;
   overview = detail = null;
-  for (const id of ['main', 'admin-view', 'startup', 'daybar', 'admin-open', 'report-open', 'logout']) $(id).hidden = true;
+  menuOpen = false;
+  renderNavigation();
+  $('location').textContent = 'Đăng nhập';
+  for (const id of ['main', 'admin-view', 'startup', 'page-head', 'logout']) $(id).hidden = true;
   for (const id of ['todo', 'rows', 'detail-body', 'tab-panel', 'admin-panel']) $(id).replaceChildren();
   $('report-text').value = '';
+  for (const id of ['total-count', 'ok-count', 'error-count']) $(id).textContent = '';
   $('refresh').textContent = '';
   for (const id of ['report', 'persona-dialog', 'confirm-dialog']) {
     if ($(id).open) $(id).close();
@@ -1276,26 +1398,41 @@ async function load() {
   const query = state.day ? `?day=${encodeURIComponent(state.day)}` : '';
   const bot = state.bot;
   try {
+    const dna = state.scope === 'dna';
+    const params = new URLSearchParams(query);
+    if (dna) {
+      params.set('scope', 'dna');
+      if (bot) params.set('persona', bot);
+    }
     const [next, one] = await Promise.all([
-      apiJson(`/api/overview${query}`),
-      bot ? apiJson(`/api/bots/${encodeURIComponent(bot)}${query}`) : null,
+      apiJson('/api/overview' + (params.size ? `?${params}` : '')),
+      bot && !dna ? apiJson(`/api/bots/${encodeURIComponent(bot)}${query}`) : null,
     ]);
     if (run !== sequence) return;
+    const firstLoad = !overview;
     overview = next;
-    detail = bot ? one || { missing: bot } : null;
+    BotAI.summary(next);
+    if (dna && next.scope !== 'dna') {
+      state.scope = 'services';
+      state.bot = '';
+      writeHash(false);
+    }
+    const selected = dna ? next.bots.find(item => item.id === bot) : one;
+    detail = state.bot ? selected || { missing: bot } : null;
     lastOk = Date.now();
     notice = '';
     setFailed(false);
-    for (const id of ['daybar', 'report-open']) $(id).hidden = false;
-    $('admin-open').hidden = !overview.management?.enabled;
-    $('main').hidden = Boolean(state.admin);
-    $('admin-view').hidden = !state.admin;
+    $('page-head').hidden = false;
+    renderAdminView();
     $('login').hidden = true;
     $('startup').hidden = true;
     $('logout').hidden = !overview.auth;
     renderDay();
     renderList();
     renderDetailHeader();
+    if (firstLoad && state.admin) loadAdminTab();
+    if (firstLoad && !state.admin) BotAI.focusRun();
+    if (firstLoad && !state.admin && detail?.id === state.bot && state.tab !== 'overview') loadActiveTab(detail);
     if ($('report').open && $('report-text').value !== overview.report && document.activeElement !== $('report-text')) {
       $('report-text').value = overview.report;
     }
@@ -1314,7 +1451,10 @@ async function load() {
       writeHash(false);
       renderDay();
     }
-    if (!overview) $('startup').textContent = 'Chưa kết nối được. Đang thử lại…';
+    if (!overview) {
+      $('startup').hidden = false;
+      $('startup').textContent = 'Chưa kết nối được. Đang thử lại…';
+    }
   }
   renderRefresh();
   if (!document.hidden) timer = setTimeout(load, REFRESH_MS);
@@ -1327,6 +1467,7 @@ function readHash() {
   state.q = params.get('q') || '';
   state.s = Object.hasOwn(ICONS, params.get('s') || '') ? params.get('s') : '';
   state.bot = /^[a-z0-9][a-z0-9-]{0,47}$/.test(params.get('bot') || '') ? params.get('bot') : '';
+  state.scope = params.get('scope') === 'dna' || (!state.bot && params.get('scope') !== 'services') ? 'dna' : 'services';
   const tab = params.get('tab') || 'overview';
   state.tab = VALID_TABS.has(tab) ? tab : 'overview';
   const adm = params.get('admin') || '';
@@ -1358,7 +1499,7 @@ function select(id) {
   const from = document.activeElement;
   load().then(() => {
     const moved = document.activeElement !== from && document.activeElement !== document.body;
-    if (state.bot === id && !moved) $('detail-title')?.focus({ preventScroll: true });
+    if (!state.admin && state.bot === id && !moved) $('detail-title')?.focus({ preventScroll: true });
   });
 }
 
@@ -1405,6 +1546,20 @@ function shiftDay(step) {
   setDay(date.toISOString().slice(0, 10));
 }
 
+$('main').addEventListener('click', event => {
+  const button = event.target.closest('button[data-scope]');
+  if (!button || button.dataset.scope === state.scope) return;
+  state.scope = button.dataset.scope;
+  state.bot = '';
+  state.q = $('search').value = '';
+  state.s = $('filter').value = '';
+  state.tab = 'overview';
+  detail = null;
+  writeHash(true);
+  renderDetailHeader();
+  load();
+  window.scrollTo(0, 0);
+});
 for (const id of ['todo', 'rows']) {
   $(id).addEventListener('click', (event) => {
     const button = event.target.closest('button[data-bot]');
@@ -1418,24 +1573,69 @@ $('detail-body').addEventListener('click', (event) => {
   if (ctrlBtn && detail && detail.id === state.bot) return runControl(detail, ctrlBtn.dataset.ctrl);
 });
 $('back').addEventListener('click', back);
-$('admin-open').addEventListener('click', () => {
-  state.admin = 'health';
+setTheme(preference('theme') === 'dark');
+$('theme').addEventListener('click', () => {
+  setTheme(document.documentElement.dataset.theme !== 'dark');
+  remember('theme', document.documentElement.dataset.theme);
+});
+$('nav-toggle').addEventListener('click', () => {
+  if (drawer.matches) menuOpen = true;
+  else {
+    collapsed = !collapsed;
+    remember('sidebar', collapsed ? 'closed' : 'open');
+  }
+  renderNavigation();
+  if (menuOpen) $('nav-close').focus();
+});
+drawer.addEventListener('change', () => {
+  menuOpen = false;
+  renderNavigation();
+});
+$('scrim').addEventListener('click', closeMenu);
+$('nav-close').addEventListener('click', closeMenu);
+$('sidebar').addEventListener('click', event => {
+  const btn = event.target.closest('[data-admin-tab]');
+  if (!btn) return;
+  closeMenu();
+  const next = btn.dataset.adminTab;
+  if (state.admin === next && (next || !state.bot)) return;
+  state.admin = next;
+  if (next === 'costs') return BotAI.navigate({days:'7'});
+  if (!next) {
+    state.bot = '';
+    state.tab = 'overview';
+    detail = null;
+    renderDetailHeader();
+  }
   writeHash(true);
   loadAdminTab();
+  if (!next) load();
+  window.scrollTo(0, 0);
+  $('page-title').focus({ preventScroll: true });
 });
-$('admin-back').addEventListener('click', () => {
-  state.admin = '';
-  writeHash(true);
-  renderAdminView();
-  load();
-});
-$('admin-view').addEventListener('click', (event) => {
-  const btn = event.target.closest('button[data-admin-tab]');
-  if (btn) {
-    state.admin = btn.dataset.adminTab;
-    writeHash(false);
-    loadAdminTab();
+$('reload').addEventListener('click', async () => {
+  $('reload').disabled = true;
+  try {
+    if (BotAI.tabs.includes(state.admin)) await BotAI.load();
+    else if (state.admin === 'health') await loadAdminHealth();
+    else if (state.admin === 'audit') await loadAdminAudit();
+    else await load();
+  } finally {
+    $('reload').disabled = false;
   }
+});
+for (const tile of document.querySelectorAll('[data-filter]')) {
+  tile.addEventListener('click', () => {
+    state.q = $('search').value = '';
+    state.s = $('filter').value = tile.dataset.filter;
+    writeHash(false);
+    renderList();
+    $('bots-title').scrollIntoView({ block: 'nearest' });
+  });
+}
+document.querySelector('.skip').addEventListener('click', event => {
+  event.preventDefault();
+  $(overview ? 'page-title' : 'workspace').focus();
 });
 $('search').addEventListener('input', () => { state.q = $('search').value; writeHash(false); renderList(); });
 $('filter').addEventListener('change', () => { state.s = $('filter').value; writeHash(false); renderList(); });
@@ -1457,10 +1657,22 @@ $('day').addEventListener('keydown', (event) => {
 $('day').addEventListener('change', () => { if (!typing) pickDay(); });
 $('day').addEventListener('blur', () => { if (typing && overview) pickDay(); });
 document.addEventListener('keydown', (event) => {
+  if (menuOpen) {
+    if (event.key === 'Tab') {
+      const last = [...$('sidebar').querySelectorAll('button')].filter(button => button.getClientRects().length).at(-1);
+      if (event.shiftKey && event.target === $('nav-close') || !event.shiftKey && event.target === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : $('nav-close')).focus();
+      }
+    }
+    if (event.key === 'Escape') closeMenu();
+    return;
+  }
   const anyDialog = $('report').open || $('persona-dialog').open || $('confirm-dialog').open;
-  if (event.key === 'Escape' && state.bot && !anyDialog && !event.target.matches('input, select, textarea')) back();
+  if (event.key === 'Escape' && state.bot && !state.admin && !anyDialog && !event.target.matches('input, select, textarea')) back();
 });
 window.addEventListener('popstate', () => {
+  closeMenu();
   const previous = { ...state };
   readHash();
   if (state.admin) {
@@ -1469,14 +1681,14 @@ window.addEventListener('popstate', () => {
   }
   renderAdminView();
   if (previous.bot && !state.bot) restoreList(previous.bot);
-  if (previous.bot !== state.bot || previous.day !== state.day) {
+  if (previous.scope !== state.scope || previous.bot !== state.bot || previous.day !== state.day) {
     detail = null;
     renderDetailHeader();
-    load().then(() => { if (detail && state.tab !== 'overview') loadActiveTab(detail); });
+    load().then(() => { if (detail && state.tab !== 'overview') loadActiveTab(detail); BotAI.focusRun(); });
   } else if (previous.tab !== state.tab && detail) {
     renderDetailHeader();
     loadActiveTab(detail);
-  }
+  } else BotAI.focusRun();
   renderList();
 });
 document.addEventListener('visibilitychange', () => {
@@ -1486,6 +1698,7 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => { if (failed && !document.hidden) renderRefresh(); }, 5000);
 
 $('report-open').addEventListener('click', () => {
+  closeMenu();
   $('report-text').value = overview.report;
   $('copy-state').textContent = '';
   $('report').showModal();
@@ -1574,13 +1787,12 @@ $('login').addEventListener('submit', async (event) => {
     $('password').value = '';
     $('login').hidden = true;
     await load();
-    if (state.admin) loadAdminTab();
-    else if (detail && detail.id === state.bot && state.tab !== 'overview') loadActiveTab(detail);
   } catch {
     $('login-error').textContent = 'Không kết nối được máy chủ.';
   }
 });
 $('logout').addEventListener('click', async () => {
+  closeMenu();
   try {
     await fetch('/api/logout', { method: 'POST' });
     showLogin();
@@ -1591,7 +1803,4 @@ $('logout').addEventListener('click', async () => {
 });
 
 readHash();
-load().then(() => {
-  if (state.admin) loadAdminTab();
-  else if (detail && detail.id === state.bot && state.tab !== 'overview') loadActiveTab(detail);
-});
+load();

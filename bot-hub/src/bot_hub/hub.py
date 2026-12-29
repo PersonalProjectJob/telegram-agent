@@ -250,11 +250,14 @@ class Hub:
         bots = self._prefetch(sources, day)
         for bot in bots:
             del bot["_selected"]
+        return self.summarize(day, bots, readable)
+
+    def summarize(self, day: date, bots: list[dict], readable: bool) -> dict:
         bots.sort(key=lambda b: (status.ORDER.index(b["status"]), b["name"].casefold()))
         todo = []
         for bot in bots:
             base = {"bot": bot["id"], "name": bot["name"]}
-            if bot["status"] in URGENT:
+            if bot["status"] in URGENT or (bot.get("dna") and bot["status"] == "action"):
                 todo.append(dict(base, kind=bot["status"], label=bot["status_label"],
                                  text=bot["reason"], step=bot["next_step"]))
             for item in bot["attention"]:
@@ -278,7 +281,11 @@ class Hub:
             "todo": todo,
             "bots": bots,
         }
+        result["ai_enabled"] = bool(self.config.demo or self.config.ai)
         result["report"] = report(result)
+        if self.config.demo:
+            result["demo"] = True
+            result["report"] = "DỮ LIỆU MINH HỌA\n" + result["report"]
         return result
 
     def detail(self, bot_id: str, day: date) -> dict | None:

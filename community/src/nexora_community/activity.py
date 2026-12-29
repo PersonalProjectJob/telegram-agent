@@ -134,12 +134,12 @@ def _scan_events(events_path: Path, cutoff_day: str) -> tuple[dict[str, dict], d
                 if status == "started":
                     run_id = f"{slot}:{ev_time}"
                     run_rec = {
-                        "id": run_id,
+                        "id": event.get("run_id") or run_id,
                         "started_at": ev_time,
                         "finished_at": None,
                         "status": "running",
                         "summary": str(event.get("reason") or f"Lượt {slot}")[:300],
-                        "agent": {"vendor": "agy", "model": "gemini-3.8-flash-medium"},
+                        "agent": {"vendor": "agy", "model": "Chưa xác định"},
                     }
                     bucket["open_runs"][slot] = run_rec
                     bucket["runs"].append(run_rec)
@@ -147,6 +147,8 @@ def _scan_events(events_path: Path, cutoff_day: str) -> tuple[dict[str, dict], d
                     run_rec = bucket["open_runs"].get(slot)
                     if run_rec is None:
                         continue
+                    if isinstance(event.get("model"), str) and event["model"]:
+                        run_rec["agent"]["model"] = event["model"][:80]
                     if status == "finished":
                         run_rec["status"] = "ok"
                         run_rec["finished_at"] = ev_time

@@ -187,6 +187,22 @@ class CommunityAdmin:
             raise ValueError("File roster.json không đúng định dạng.")
         return data
 
+    def activity_accounts(self) -> list[dict]:
+        accounts = self._load_roster()["accounts"]
+        seen = set()
+        for account in accounts:
+            if not isinstance(account, dict):
+                raise ValueError("Tài khoản DNA không hợp lệ.")
+            for field in ("dna", "display_name"):
+                _clean_line(account.get(field), field, 200, required=True)
+            former = account.get("former_display_names") or []
+            if not isinstance(former, list) or not all(isinstance(name, str) for name in former):
+                raise ValueError("Tên cũ không hợp lệ.")
+            if account["dna"] in seen:
+                raise ValueError("Trùng DNA.")
+            seen.add(account["dna"])
+        return accounts
+
     def _backup_roster(self) -> None:
         if not self.roster_path.is_file():
             return
@@ -561,12 +577,12 @@ class CommunityAdmin:
                 elif identity == "Lượt chạy":
                     if status == "started":
                         run_rec = {
-                            "id": f"{slot}:{ev_time}",
+                            "id": event.get("run_id") or f"{slot}:{ev_time}",
                             "started_at": ev_time,
                             "finished_at": None,
                             "status": "running",
                             "summary": str(event.get("reason") or f"Lượt {slot}")[:300],
-                            "agent": {"vendor": "agy", "model": "gemini-3.8-flash-medium"},
+                            "agent": {"vendor": "agy", "model": "Chưa xác định"},
                         }
                         bucket["open_runs"][slot] = run_rec
                         bucket["runs"].append(run_rec)
@@ -574,6 +590,8 @@ class CommunityAdmin:
                         run_rec = bucket["open_runs"].get(slot)
                         if run_rec is None:
                             continue
+                        if isinstance(event.get("model"), str) and event["model"]:
+                            run_rec["agent"]["model"] = event["model"][:80]
                         if status == "finished":
                             run_rec["status"] = "ok"
                             run_rec["finished_at"] = ev_time

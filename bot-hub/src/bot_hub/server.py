@@ -11,8 +11,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import admin_ops, auth
+from .ai_gateway import Gateway, Fault, ERRORS
 from .activity import valid_bot_id, valid_day
 from .community_admin import CommunityAdmin
+from .community_activity import activity_bots
 from .config import Config, ConfigError, is_loopback, parse_bind
 from .deals_admin import DealsAdmin
 from .hub import Hub
@@ -22,6 +24,8 @@ log = logging.getLogger("bot_hub")
 STATIC = Path(__file__).parent / "static"
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/static/ai.js": ("ai.js", "text/javascript; charset=utf-8"),
+    "/static/ai.css": ("ai.css", "text/css; charset=utf-8"),
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/static/icon.svg": ("icon.svg", "image/svg+xml"),
@@ -45,6 +49,7 @@ CONNECTION_SECONDS = 30  # for a whole connection, however slowly it sends
 
 class HubServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = MAX_CONNECTIONS  # one page load opens more than the default 5
 
     def __init__(self, config: Config, hub: Hub | None = None) -> None:
         host, _ = parse_bind(f"[{config.host}]:{config.port}")  # refuse even a hand-built Config
@@ -59,6 +64,7 @@ class HubServer(ThreadingHTTPServer):
         self.config = config
         self.started_at = time.monotonic()
         self.hub = hub or Hub(config)
+        self.ai = Gateway(config)
         self.deals_admin: DealsAdmin | None = None
         self.community_admin: CommunityAdmin | None = None
         self.audit_log: admin_ops.AuditLog | None = None
@@ -153,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
     def _origin_ok(self) -> bool:
         origin = self.headers.get("Origin", "").lower()
         host = self.headers.get("Host", "").lower()
-        return origin in (f"http://{host}", f"https://{host}")
+        return len(self.headers.get_all("Origin",[])) == 1 and origin in (f"http://{host}", f"https://{host}")
 
     def _token(self) -> str:
         # Other apps on this address share the cookie header, so read only our own part.
@@ -177,6 +183,23 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def _ai(self, operation, payload):
+        write = operation not in ("resources","costs")
+        try:
+            result = self.server.ai.call(operation,payload)
+        except Fault as error:
+            if write:
+                self._audit("ai:"+operation,"listener",False,str(error.status))
+            return self._error(error.status,ERRORS[error.status])
+        if write:
+            self._audit("ai:"+operation,"listener",True,"revision " + str(result.get("revision","")))
+        if operation == "resources" and self.server.community_admin:
+            try:
+                result = dict(result,dna_count=len(self.server.community_admin.activity_accounts()))
+            except (ValueError,OSError):
+                pass
+        return self._json(200,result)
+
     def _get(self) -> None:
         if not self._host_ok():
             return self._error(421, "Host không được phép.")
@@ -188,18 +211,41 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "Không tìm thấy.")
         if not self._signed_in():
             return self._error(401, "Cần đăng nhập.")
+        if url.path in ("/api/ai/resources","/api/ai/costs"):
+            if (len(self.headers.get_all("Origin",[])) > 1 or self.headers.get("Origin") and not self._origin_ok()
+                    or self.headers.get("Sec-Fetch-Site","none") not in ("same-origin","none")):
+                return self._error(403,"Origin không được phép.")
+            query = parse_qs(url.query,keep_blank_values=True)
+            if any(len(v)!=1 for v in query.values()):
+                return self._error(400,ERRORS[400])
+            return self._ai(url.path.split("/")[-1],{k:v[0] for k,v in query.items()})
         hub = self.server.hub
         today = hub.today()
-        values = parse_qs(url.query).get("day")
+        params = parse_qs(url.query)
+        values = params.get("day")
         day = valid_day(values[0]) if values else today
         if day is None or day > today:
             return self._error(400, "Ngày không hợp lệ.")
         if url.path == "/api/overview":
-            return self._json(200, dict(hub.overview(day), auth=self.server.password is not None))
+            community = self.server.community_admin
+            if community and params.get("scope") == ["dna"]:
+                try:
+                    accounts = community.activity_accounts()
+                    bots, readable = activity_bots(accounts, community.events_path, day, params.get("persona", [""])[0])
+                except (OSError, ValueError, RecursionError):
+                    bots = []
+                if bots:
+                    result = hub.summarize(day, bots, readable)
+                    return self._json(200, dict(result, scope="dna", auth=self.server.password is not None))
+                result = hub.overview(day)
+                result["scope_warning"] = "Chưa đọc được danh sách DNA. Đang hiển thị các dịch vụ."
+            else:
+                result = hub.overview(day)
+            return self._json(200, dict(result, scope="services", auth=self.server.password is not None))
         if url.path == "/api/deals/config":
             if self.server.deals_admin is None:
                 return self._error(404, "Quản trị Nexora Deals chưa được cấu hình.")
-            return self._json(200, self.server.deals_admin.get_config())
+            return self._json(200, dict(self.server.deals_admin.get_config(), managed="deals" in self.server.ai.managed))
         if url.path == "/api/deals/batches":
             if self.server.deals_admin is None:
                 return self._error(404, "Quản trị Nexora Deals chưa được cấu hình.")
@@ -229,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/community/runtime":
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
-            return self._json(200, self.server.community_admin.get_runtime_config())
+            return self._json(200, dict(self.server.community_admin.get_runtime_config(), managed="community" in self.server.ai.managed))
         if url.path == "/api/community/actions/logs":
             mgmt = hub.config.management
             if not (mgmt.enabled and mgmt.community):
@@ -395,6 +441,18 @@ class Handler(BaseHTTPRequestHandler):
         if not ok:
             return self._error(400, "JSON không hợp lệ.")
 
+        if method == "POST" and path in ("/api/ai/assignments","/api/ai/rollback","/api/ai/refresh"):
+            if not isinstance(payload,dict):
+                return self._error(400,ERRORS[400])
+            return self._ai(path.split("/")[-1],payload)
+        if (path == "/api/deals/config" and "deals" in self.server.ai.managed
+                and isinstance(payload,dict) and "agent" in payload):
+            return self._error(403,"Đổi model tại AI & Provider.")
+        if path.startswith("/api/community/runtime") and "community" in self.server.ai.managed:
+            if path.endswith("/reset") or not isinstance(payload,dict) or "agy_model" in payload:
+                return self._error(403,"Đổi model tại AI & Provider.")
+            if self.server.community_admin:
+                payload["agy_model"] = self.server.community_admin.get_runtime_config()["config"]["agy_model"]
         if method == "POST" and path.startswith("/api/bots/") and path.endswith("/control"):
             bot_id = path.removeprefix("/api/bots/")[: -len("/control")]
             if not valid_bot_id(bot_id):

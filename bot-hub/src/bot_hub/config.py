@@ -66,6 +66,8 @@ class Config:
     password_file: Path | None = None
     bots: list[BotEntry] = field(default_factory=list)
     management: ManagementConfig = field(default_factory=ManagementConfig)
+    demo: bool = False
+    ai: dict | None = None
 
 
 def safe_link(value: object) -> str:
@@ -222,6 +224,11 @@ def load(path: str | os.PathLike) -> Config:
     if not isinstance(raw, dict):
         raise ConfigError("config must be a JSON object")
     config = Config()
+    config.demo = raw.get("demo") is True
+    if raw.get("ai") is not None and not config.demo:
+        if not isinstance(raw["ai"], dict):
+            raise ConfigError("ai must be an object")
+        config.ai = raw["ai"]
     if "bind" in raw:
         config.host, config.port = parse_bind(raw["bind"])
     for key in ("activity_dir", "password_file"):

@@ -34,7 +34,7 @@ def draft(job, stop) -> dict:
         "Nội dung công khai tối đa 240 ký tự. "
         f"Dữ liệu bài: {json.dumps(article, ensure_ascii=False)}"
     )
-    result = agy.call(prompt, stop)
+    result = agy.call(prompt, stop, dna=account["dna"])
     if not isinstance(result, dict) or set(result) != {"action", "text"}:
         raise ValueError("invalid_draft")
     action, text = result["action"], result["text"]
@@ -99,6 +99,7 @@ def main() -> int:
         if not jobs:
             return 0
         fcntl.flock(browser_lock, fcntl.LOCK_UN)
+        agy.begin_run(f"queue-{time.time_ns()}")
         results, reason = agy.monitored(draft, jobs)
         if reason:
             prod.emit("draft_paused", reason=reason)
@@ -110,7 +111,7 @@ def main() -> int:
                 attempts = prior.get("attempts", 0) if prior.get("binding") == prod.binding(row) else 0
                 result = {"binding": prod.binding(row), "attempts": attempts + 1, "retry_after": time.time() + RETRY_SECONDS, "error": error}
             drafts[row["id"]] = result
-            prod.emit("draft_result", id=row["id"], action=result.get("action"), error=error)
+            prod.emit("draft_result", run_id=agy.RUN_ID, id=row["id"], action=result.get("action"), error=error)
         prod.save(prod.DRAFTS, drafts)
     return 0
 
