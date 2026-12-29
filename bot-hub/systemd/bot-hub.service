@@ -2,19 +2,20 @@
 #   systemctl --user daemon-reload && systemctl --user enable --now bot-hub
 # Run "loginctl enable-linger $USER" so it stays up without a login session.
 [Unit]
-Description=Bot Hub (read-only web admin for bots)
+Description=Bot Hub (unified web admin for bots)
+RequiresMountsFor=/data
 
 [Service]
-WorkingDirectory=%h/bot-hub
-Environment=PYTHONPATH=%h/bot-hub/src
-ExecStart=/usr/bin/python3 -m bot_hub --config %h/.config/bot-hub/config.json
+WorkingDirectory=/data/repos/nexora-bot-hub/bot-hub
+Environment=PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src
+ExecStart=/usr/bin/python3 -m bot_hub --config /data/repos/nexora-bot-hub/config/config.json
 # Restart covers a Tailscale address that is not up yet. Exit 2 is a refused config: do not loop.
 Restart=on-failure
 RestartSec=10
 RestartPreventExitStatus=2
 UMask=0077
 TasksMax=120
-MemoryMax=256M
+MemoryMax=384M
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 RestrictRealtime=yes

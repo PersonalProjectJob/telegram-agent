@@ -32,6 +32,8 @@ def _codex(folder, item, schema, prompt):
             '--ignore-rules', '--sandbox', 'read-only', '--disable', 'shell_tool',
             '--disable', 'apps', '-c', 'web_search="live"', '--color', 'never',
             '--output-schema', 'schema.json', '--output-last-message', 'answer.json']
+    if item.get('provider') == 'codex':
+        args.append('--json')
     if item.get('model'):
         args += ['--model', item['model']]
     if item.get('effort'):
@@ -94,7 +96,8 @@ def _shaped(answer, schema):
 class Agent:
     """Try the configured vendors in order: [{"vendor", "model", "effort"}]."""
 
-    def __init__(self, vendors, timeout=900, total=2400, run=subprocess.run, log=print):
+    def __init__(self, vendors, timeout=900, total=2400, run=subprocess.run, log=print, telemetry=None):
+        self.telemetry = telemetry
         unknown = [item.get('vendor') for item in vendors if item.get('vendor') not in VENDORS]
         if unknown:
             raise ValueError(f'unknown agent vendor: {unknown}')
@@ -115,22 +118,37 @@ class Agent:
                 folder = Path(temporary)
                 args, stdin = VENDORS[name](folder, item, schema, prompt)
                 args[0] = shutil.which(args[0]) or args[0]
+                attempt = self.telemetry.attempt("research", item) if self.telemetry else None
+                result = "error"
                 try:
                     done = self.run(args, input=stdin, cwd=folder, env=env, capture_output=True,
                                     text=True, encoding='utf-8', timeout=limit)
+                    if attempt:
+                        for line in (done.stdout.splitlines() if name == "codex" else [done.stdout]):
+                            try:
+                                envelope = json.loads(line)
+                            except ValueError:
+                                continue
+                            if name != "codex" or isinstance(envelope, dict) and envelope.get("type") == "turn.completed":
+                                attempt.observe(envelope)
                     if done.returncode and not done.stdout.lstrip().startswith('{'):
                         raise ValueError(f'exit code {done.returncode}; try: {LOGIN[name]}')
                     answer = _shaped(_answer(folder, done.stdout), schema)
                 except FileNotFoundError:
                     failures.append(f'{name}: not installed')
                 except subprocess.TimeoutExpired:
+                    result = "timeout"
                     failures.append(f'{name}: no answer in {limit:.0f} s')
                 except (ValueError, OSError) as error:
-                    failures.append(f'{name}: {error}')
+                    failures.append(f'{name}: invalid response' if attempt else f'{name}: {error}')
                 else:
-                    self.used = {'vendor': name, 'model': item.get('model') or 'default'}
+                    result = "ok"
+                    observed = attempt.row["model"] if attempt else item.get("model")
+                    self.used = {'vendor': name, 'model': observed or 'Chưa xác định'}
                     return answer
                 finally:
+                    if attempt:
+                        attempt.finish(result)
                     self.left -= time.monotonic() - begun
             self.log('agent ' + failures[-1])
         raise AgentUnavailable('; '.join(failures) or 'no vendor configured')

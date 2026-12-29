@@ -16,7 +16,7 @@ from .crawl import SOURCES, in_market
 from .markets import MARKETS, today
 from .fetch import Client
 from .research import LIMITED
-from .rules import Industry, policy
+from .rules import Industry, crawl_config, policy
 
 
 def _log(text):
@@ -34,7 +34,7 @@ def _client(args, rules):
 
 
 def do_crawl(args):
-    rules, industry = policy(), Industry()
+    rules, industry = policy(args.data), Industry()
     if args.target:
         rules['target_per_source'] = args.target
     if args.min_days is not None:
@@ -62,10 +62,13 @@ def _stopped(number, frame):
 
 
 def do_daily(args):
-    rules = policy()
+    rules = policy(args.data)
+    cfg = crawl_config(args.data)
+    us_sources = [s for s in cfg['sources']['US'] if s in in_market('US')] if cfg['markets']['US'] else []
+    vn_sources = [s for s in cfg['sources']['VN'] if s in in_market('VN')] if cfg['markets']['VN'] else []
     with _client(args, rules) as client:
-        report, code = daily.run(args.data, args.activity, client, rules, Industry(), in_market('US', regular=True), _log,
-                                 in_market('VN', regular=True))
+        report, code = daily.run(args.data, args.activity, client, rules, Industry(), us_sources, _log,
+                                 vn_sources)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     try:
         do_notify(args)
@@ -79,9 +82,9 @@ def _day(path):
     return today('VN' if '_DealsVN_' in path.name else 'US')
 
 
-def _row_problems(path, rows, min_days, imported):
+def _row_problems(path, rows, min_days, imported, data_dir=None):
     codes, now = Industry().codes, _day(path)
-    oldest = (now - timedelta(days=policy()['max_evidence_age_days'])).isoformat()
+    oldest = (now - timedelta(days=policy(data_dir)['max_evidence_age_days'])).isoformat()
     done = crawl.imported_marks(imported)
     opening = '_GrandOpening_' in path.name
     for row in rows:
@@ -114,13 +117,13 @@ def _imported(args):
     return daily.load(args.data / 'imported.json', {})
 
 
-def check(path, min_days, imported=None):
+def check(path, min_days, imported=None, data_dir=None):
     """Every problem that must stop an upload of this exact local file."""
     rows, imported = _rows(path), imported or {}
     if not rows:
         return ['file is not a non-empty JSON array'], rows
     problems = [f'{index}: {problem}' for index, found in enumerate(
-        _row_problems(path, rows, min_days, imported), 1) for problem in found]
+        _row_problems(path, rows, min_days, imported, data_dir), 1) for problem in found]
     if any(not isinstance(row, dict) or set(row) != set(offers.KEYS) for row in rows):
         return problems, rows  # too broken to compare
     repeated = [key for key, times in Counter(row['external_id'] for row in rows).items() if times > 1]
@@ -129,11 +132,11 @@ def check(path, min_days, imported=None):
 
 
 def _min_days(args):
-    return policy()['min_days_left'] if args.min_days is None else max(0, args.min_days)
+    return policy(args.data)['min_days_left'] if args.min_days is None else max(0, args.min_days)
 
 
 def do_check(args):
-    problems, rows = check(args.file, _min_days(args), _imported(args))
+    problems, rows = check(args.file, _min_days(args), _imported(args), args.data)
     print(json.dumps({'file': args.file.name, 'rows': len(rows), 'sha256': export.sha256(args.file),
                       'status': 'REVIEW_REQUIRED' if problems else 'LOCAL_READY',
                       'problems': problems}, indent=2))
@@ -145,7 +148,7 @@ def do_refresh(args):
     imported, rows = _imported(args), _rows(args.file)
     good, evidence, dropped = [], {}, []
     old = daily.load(args.file.with_suffix('.evidence.json'), {}).get('accepted', {})
-    for row, problems in zip(rows, _row_problems(args.file, rows, _min_days(args), imported)):
+    for row, problems in zip(rows, _row_problems(args.file, rows, _min_days(args), imported, args.data)):
         number = str(row.get('external_id')) if isinstance(row, dict) else ''
         if not problems and number in evidence:
             problems = ['duplicate external_id']
@@ -169,7 +172,7 @@ def do_notify(args):
     lines, files = [], []
     for name in daily.waiting(args.data, today('US'), daily.load(args.data / 'imported.json', {})):
         path = args.data / 'batches' / name
-        problems, rows = check(path, policy()['min_days_left'], _imported(args))
+        problems, rows = check(path, policy(args.data)['min_days_left'], _imported(args), args.data)
         if problems:
             lines.append(f'✗ {name}: {len(problems)} lỗi, không gửi. Chạy refresh rồi check lại.')
         else:

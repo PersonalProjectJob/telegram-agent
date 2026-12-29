@@ -147,7 +147,11 @@ function usageChart(daily, currency) {
 function usageHTML() {
   const {status,data,range}=usageView,busy=status==='loading',window_=data?.windows?.[range],currency=data?.currency||'USD';
   const picker=usageServices().length>1?`<div class="field"><label for="usage-service">Dịch vụ</label><select id="usage-service">${usageServices().map(id=>`<option value="${esc(id)}"${id===usageView.serviceId?' selected':''}>${esc(names[id])}</option>`).join('')}</select></div>`:'';
-  const toolbar=picker+`<div class="usage-toolbar"><div class="segmented" role="group" aria-label="Khoảng thời gian">${usageRanges.map(([key,title])=>`<button type="button" data-range="${key}" aria-pressed="${range===key}">${title}</button>`).join('')}</div><div class="usage-meta">${data?`<small>Cập nhật lúc ${esc(fmtTime(data.generatedAt))}</small>`:''}<button class="button" type="button" id="usage-refresh" ${busy?'disabled data-state="loading"':''}>${busy?'Đang làm mới…':'Làm mới'}</button></div></div>`;
+  const hub = host?.botHub;
+  const shared = hub ? `<p>Đối soát riêng · Không cộng bản tổng hợp này vào chi phí Bot Hub.
+    <a href="${esc(hub)}/#admin=costs" rel="noreferrer">Chi phí Bot Hub</a> ·
+    <a href="${esc(hub)}/#admin=ai" rel="noreferrer">AI &amp; Provider</a></p>` : '';
+  const toolbar=shared+picker+`<div class="usage-toolbar"><div class="segmented" role="group" aria-label="Khoảng thời gian">${usageRanges.map(([key,title])=>`<button type="button" data-range="${key}" aria-pressed="${range===key}">${title}</button>`).join('')}</div><div class="usage-meta">${data?`<small>Cập nhật lúc ${esc(fmtTime(data.generatedAt))}</small>`:''}<button class="button" type="button" id="usage-refresh" ${busy?'disabled data-state="loading"':''}>${busy?'Đang làm mới…':'Làm mới'}</button></div></div>`;
   if(busy&&!data)return toolbar+'<div class="empty-state" role="status"><h2>Đang đọc dữ liệu chi phí…</h2></div>';
   const notice=usageNotice();
   if(!window_)return toolbar+notice;

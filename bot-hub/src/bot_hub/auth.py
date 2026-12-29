@@ -75,6 +75,13 @@ class Sessions:
         with self._lock:
             self._items.pop(token, None)
 
+    def reset_with_new(self) -> str:
+        """Invalidate all existing sessions and issue one fresh session token."""
+        token = secrets.token_urlsafe(32)
+        with self._lock:
+            self._items = {token: self._clock() + SESSION_SECONDS}
+        return token
+
 
 class RateLimit:
     """At most ATTEMPTS failed logins per client address in the window."""

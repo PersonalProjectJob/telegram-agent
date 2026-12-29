@@ -28,6 +28,7 @@ Với feature có tài liệu ở cấu trúc cũ, ghi link tới vị trí hi�
 
 | Feature | Issue | Trạng thái Master | Master | Mô tả nghiệp vụ | Product | Engineering | QA | Tasks | Cập nhật |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `nexora-bot-hub-unified` | Chưa có | Chờ duyệt | [Kế hoạch UX dùng chung tài nguyên với Listener](nexora-bot-hub-unified/00-master/nexora-bot-hub-unified-noissue_master-vi_261228_v1.0.0.md) | [Nghiệp vụ hiện tại](01-product/nexora-bot-hub-unified_business_261228_v1.0.0.md) | Thiếu | Thiếu | Thiếu | Thiếu | 2026-12-28 |
 | [`nexora-community-ai-personas`](#nexora-community-ai-personas) | Chưa có | Bản nháp | [EN](00-master/nexora-community-ai-personas-noissue_master_261110_v1.0.0.md) · [VI](00-master/nexora-community-ai-personas-noissue_master-vi_261110_v1.0.0.md) | [Bản nháp VI](nexora-community-ai-personas/business/nexora-community-ai-personas-noissue_business-vi_261110_v1.0.0.md) | Thiếu | Thiếu | Thiếu | Thiếu | 2026-12-28 |
 | `nailhub-postings` | Chưa có | Đã duyệt | [Master](00-master/nailhub-postings-noissue_master_261012_v1.0.0.md) | Chờ Project duyệt · [EN](01-product/nailhub-postings-noissue_business_261013_v1.0.0.md) | [Product](01-product/nailhub-postings-noissue_product_261012_v1.0.0.md) | [Engineering](02-engineering/nailhub-postings-noissue_engineering_261012_v1.0.0.md) | [QA](03-qa/nailhub-postings-noissue_qa_261012_v1.0.0.md) | [Tasks](04-tasks/nailhub-postings-noissue_tasks_261012_v1.0.0.md) | 2026-11-23 |
 
@@ -45,5 +46,7 @@ Với feature có tài liệu ở cấu trúc cũ, ghi link tới vị trí hi�
 | Dịch vụ và lịch chạy | [nexora-community-live.service](../deploy/nexora-community/nexora-community-live.service) · [nexora-community-live.timer](../deploy/nexora-community/nexora-community-live.timer) |
 
 **Phạm vi bàn giao.** Trong [PersonalProjectJob/telegram-agent](https://github.com/PersonalProjectJob/telegram-agent), thư mục `deploy/nexora-community/` chứa mã điều phối, hồ sơ mẫu và cấu hình systemd. Đọc runbook trước khi thao tác trên gw-01. Các tài liệu Master và nghiệp vụ mô tả giai đoạn thử nghiệm. Lịch thực tế phụ thuộc vào trạng thái dịch vụ trên máy vận hành.
+
+_v1.2.0 · 2026-12-28 19:35 (Asia/Saigon) · Bổ sung kế hoạch UX Bot Hub dùng chung tài nguyên với Listener._
 
 _v1.1.0 · 2026-12-28 15:23 (Asia/Saigon) · AlexChu · Bổ sung đường dẫn bàn giao cho 10 bot DNA._

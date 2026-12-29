@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Listener Admin · Bot AI</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="ai.css">
+  <script defer src="ai.js"></script>
+  <script defer src="listener.js"></script>
+</head>
+<body>
+  <header><a href="/">Listener Admin</a><a href="#admin=ai">AI &amp; Provider</a><a href="#admin=costs">Chi phí</a></header>
+  <div id="page-head"><h1 id="page-title" tabindex="-1">Bot AI</h1><button class="btn" id="reload">Làm mới</button></div>
+  <div class="admin-view"><div id="admin-panel" class="tab-panel"></div></div>
+  <p id="toast" role="status"></p>
+  <dialog id="ai-picker" aria-labelledby="picker-title"></dialog>
+  <dialog id="confirm-dialog"><h2 id="confirm-title"></h2><p id="confirm-text"></p>
+    <div class="dialog-actions"><button class="btn" id="cancel">Hủy</button><button class="btn primary" id="confirm-ok"></button></div>
+  </dialog>
+</body>
+</html>

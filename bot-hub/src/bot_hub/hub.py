@@ -69,6 +69,67 @@ class Hub:
         ids = list(entries) + [i for i in folders if i not in entries]
         return [(i, folders.get(i), entries.get(i)) for i in ids[: activity.MAX_BOTS]], readable
 
+    def _capabilities(self, bot_id: str, controllable: bool, unit_name: str) -> list[str]:
+        caps: list[str] = []
+        if controllable:
+            caps.append("controls")
+        if unit_name:
+            caps.append("logs")
+        if controllable and unit_name.endswith(".timer"):
+            caps.append("schedule")
+        mgmt = self.config.management
+        if mgmt.enabled:
+            if mgmt.deals and mgmt.deals.data_dir and bot_id == mgmt.deals.bot_id:
+                caps.extend(["deals_batches", "deals_config"])
+            if mgmt.community and mgmt.community.roster_path and bot_id == mgmt.community.bot_id:
+                caps.extend(["community_roster", "community_runtime"])
+        return caps
+
+    def manageable_timers(self) -> list[dict]:
+        """Allowlisted user-scoped timers editable via the Schedule Editor."""
+        timers: list[dict] = []
+        seen: set[str] = set()
+        for entry in self.config.bots:
+            if (
+                entry.controllable
+                and entry.unit_scope == "user"
+                and entry.unit
+                and entry.unit.endswith(".timer")
+                and entry.unit not in seen
+            ):
+                seen.add(entry.unit)
+                timers.append({
+                    "unit": entry.unit,
+                    "label": entry.name or entry.id,
+                    "bot_id": entry.id,
+                    "description": entry.description,
+                })
+        mgmt = self.config.management
+        if mgmt.enabled and mgmt.community and mgmt.community.draft_timer:
+            draft_unit = mgmt.community.draft_timer
+            if draft_unit not in seen:
+                seen.add(draft_unit)
+                timers.append({
+                    "unit": draft_unit,
+                    "label": "Nexora Community (Draft AGY)",
+                    "bot_id": mgmt.community.bot_id,
+                    "description": "Lịch chạy batch soạn nháp AGY tự động.",
+                })
+        return timers
+
+    def bot_target(self, bot_id: str) -> tuple[BotEntry, str, str] | None:
+        """Return (config_entry, unit_name, unit_scope) for a known bot id."""
+        sources, _ = self._sources()
+        source = next((s for s in sources if s[0] == bot_id), None)
+        if source is None:
+            return None
+        _, folder, entry = source
+        entry = entry or BotEntry(bot_id)
+        meta = activity.read_meta(folder, bot_id) if folder else activity.Meta()
+        unit_name = entry.unit or meta.unit
+        scope = entry.unit_scope if entry.unit else meta.unit_scope
+        return entry, unit_name, scope
+
     def _bot(self, bot_id: str, folder: str | None, entry: BotEntry | None, day: date) -> dict:
         """One bot as of `day`. Today is live; a past day is judged from its file only."""
         now = self._now()
@@ -144,6 +205,13 @@ class Hub:
         if shown_run is None and unit and unit.last_run:
             shown_run = {"id": "", "started_at": iso(unit.last_run), "finished_at": None,
                          "status": "failed" if unit.failed else "", "summary": "", "agent": None}
+        controllable = bool(
+            self.config.management.enabled
+            and entry.controllable
+            and scope == "user"
+            and unit_name
+            and unit_name != "bot-hub.service"
+        )
         return {
             "id": bot_id,
             "name": meta.name or entry.name or bot_id,
@@ -156,6 +224,12 @@ class Hub:
             "next_step": status.next_step(state, unit, scope, unreadable, actions[0]["hint"] if actions else ""),
             "unreadable": unreadable,
             "unit": unit_name,
+            "unit_scope": scope,
+            "unit_enabled": unit.enabled if unit and unit.known else None,
+            "unit_running": bool(unit and unit.running),
+            "controllable": controllable,
+            "can_logs": bool(unit_name),
+            "capabilities": self._capabilities(bot_id, controllable, unit_name),
             "last_run": shown_run,
             "next_run": iso(unit.next_run) if unit else None,
             "metrics": selected.metrics if selected else [],
@@ -176,11 +250,14 @@ class Hub:
         bots = self._prefetch(sources, day)
         for bot in bots:
             del bot["_selected"]
+        return self.summarize(day, bots, readable)
+
+    def summarize(self, day: date, bots: list[dict], readable: bool) -> dict:
         bots.sort(key=lambda b: (status.ORDER.index(b["status"]), b["name"].casefold()))
         todo = []
         for bot in bots:
             base = {"bot": bot["id"], "name": bot["name"]}
-            if bot["status"] in URGENT:
+            if bot["status"] in URGENT or (bot.get("dna") and bot["status"] == "action"):
                 todo.append(dict(base, kind=bot["status"], label=bot["status_label"],
                                  text=bot["reason"], step=bot["next_step"]))
             for item in bot["attention"]:
@@ -188,15 +265,27 @@ class Hub:
                     todo.append(dict(base, kind="action", label=STATUS_LABELS["action"], text=item["text"],
                                      step=item["hint"] or "Mở chi tiết bot để xử lý."))
         todo.sort(key=lambda t: status.ORDER.index(t["kind"]))
+        mgmt = self.config.management
         result = {
             "day": day.isoformat(),
             "today": self.today().isoformat(),
             "generated_at": iso(self._now()),
             "activity_readable": readable,
+            "management": {
+                "enabled": mgmt.enabled,
+                "deals_bot": mgmt.deals.bot_id if mgmt.enabled and mgmt.deals and mgmt.deals.data_dir else None,
+                "community_bot": (
+                    mgmt.community.bot_id if mgmt.enabled and mgmt.community and mgmt.community.roster_path else None
+                ),
+            },
             "todo": todo,
             "bots": bots,
         }
+        result["ai_enabled"] = bool(self.config.demo or self.config.ai)
         result["report"] = report(result)
+        if self.config.demo:
+            result["demo"] = True
+            result["report"] = "DỮ LIỆU MINH HỌA\n" + result["report"]
         return result
 
     def detail(self, bot_id: str, day: date) -> dict | None:
