@@ -74,6 +74,22 @@ Kiểm tra cú pháp frontend:
 node --check bot-hub/src/bot_hub/static/app.js
 ```
 
+## Tài khoản Agent
+
+Trang **AI & Provider** có mục **Tài khoản Agent** để đăng nhập Codex, Claude và Antigravity (agy) ngay trên máy chủ Bot Hub. Mục này chỉ cần `management.enabled`, không cần Listener. CLI phải được cài sẵn và Hub phải chạy cùng user với bot.
+
+1. Bấm **Kết nối**, nhập mật khẩu quản trị nếu Hub có `password_file`.
+2. Mở trang đăng nhập. Codex hiện mã để nhập trên trang của hãng. Claude và agy trả một mã để dán lại vào Hub. Phiên hết hạn sau 15 phút.
+3. **Gỡ** xóa đăng nhập của CLI khỏi máy chủ. Bot dùng hãng đó sẽ lỗi cho tới khi kết nối lại.
+
+- Mỗi hãng có một tài khoản, là tài khoản mặc định mà bot đang dùng. Đăng nhập mới thay tài khoản cũ khi hoàn tất. Hủy hoặc lỗi thì giữ tài khoản cũ. `codex login` xóa đăng nhập cũ ngay khi bắt đầu, nên Hub chạy lệnh này trong thư mục tạm bên trong `CODEX_HOME` rồi mới thay `auth.json`.
+- agy cần bản có lệnh `login` (đã thử 1.6.4). Với bản cũ như 1.5.9, Hub chỉ hiện trạng thái và ẩn các nút.
+- Link, mã và mật khẩu không được ghi vào nhật ký. Email hiển thị ở dạng che. Chỉ link tới đúng trang đăng nhập của hãng mới được hiện.
+- Khi Hub chạy bằng systemd, mỗi lệnh CLI là một user unit tạm (`systemd-run --user`), để có cùng môi trường với bot và không bị `MemoryDenyWriteExecute` của `bot-hub.service` chặn. Các biến khóa API bị loại.
+- Nếu Listener quản lý phân bổ model (`ai.managed`), đổi tài khoản tại đây không cập nhật `bindings` của Listener. Dừng bot và đối chiếu lại như bước 2 bên dưới.
+
+API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor`, `password`. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`.
+
 ## Bot AI v1 · Listener Admin 2.1.1
 
 Tích hợp tắt mặc định. Từ thư mục gốc chạy thử trên PowerShell bằng `$env:PYTHONPATH="bot-hub/src"` rồi `python -m bot_hub.ai_demo`. Mở [AI & Provider](http://127.0.0.1:8891/#admin=ai) hoặc [Chi phí](http://127.0.0.1:8891/#admin=costs). Demo dùng thư mục tạm, 10 DNA và 7 dịch vụ mẫu, phiên bản và chi phí trong bộ nhớ. Dừng bằng Ctrl+C. Chỉ bật `demo: true` trên loopback với cấu hình thử riêng. Chế độ này không kết nối Listener. `management.enabled` vẫn quyết định quyền ghi.

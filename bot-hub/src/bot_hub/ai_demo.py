@@ -82,6 +82,54 @@ def fixture():
     return lambda op, data: authority.handle(admin,op,data)
 
 
+# Stands in for the three CLIs. It keeps "signed in" as an empty file and opens no real sign-in page.
+_CLI = """
+import sys, time
+from pathlib import Path
+name, folder, *op = sys.argv[1:]
+mark = Path(folder, name)
+if 'logout' in op:
+    mark.unlink(missing_ok=True)
+elif 'status' in op or '--status' in op:
+    on = mark.exists()
+    print('{"loggedIn": %s, "authMethod": "claude.ai", "email": "demo@example.com"}' % str(on).lower() if name == 'claude'
+          else 'Logged in using ChatGPT' if on else 'not signed in')
+    sys.exit(not on)
+else:
+    print('Open https://example.com/' + name + '\\nCode DEMO-12345' * (name == 'codex'), flush=True)
+    if name == 'codex':
+        time.sleep(8)
+        import os
+        Path(os.environ['CODEX_HOME'], 'auth.json').write_text('{}')
+    elif sys.stdin.readline().strip() != 'demo':
+        sys.exit(1)
+    mark.touch()
+"""
+
+
+def agent_accounts():
+    """Sign-in with stand-ins: Codex completes by itself after 8 seconds, the others accept the code `demo`."""
+    from dataclasses import replace
+    import sys
+    from .agent_accounts import VENDORS, AgentAccounts, Launcher
+    folder = tempfile.TemporaryDirectory(prefix="hub-agents-")
+    (Path(folder.name)/"claude").touch()
+
+    class Demo(Launcher):
+        def __init__(self):
+            super().__init__()
+            self.units, self.folder = False, folder  # the folder lives as long as the launcher
+
+        def codex_home(self):
+            return Path(folder.name)/"codex-home"
+
+        def find(self, vendor):
+            return list(vendor.command)
+
+    return AgentAccounts(tuple(replace(v, hosts=("example.com",), command=(
+        sys.executable, "-I", "-c", _CLI, v.id, folder.name)) for v in VENDORS), Demo())
+
+
 def main():
     from .config import load
     from .server import HubServer
