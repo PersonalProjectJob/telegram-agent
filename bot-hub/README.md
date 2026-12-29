@@ -103,10 +103,11 @@ Cũng ở trang **AI & Provider**: mỗi tác vụ chọn một model chính và
 
 | Tác vụ | Hãng | Nơi lưu |
 |---|---|---|
-| `deals.research` | Codex, Claude, agy | `vendors` trong `agent.json` của Deals |
+| `deals.research` | Codex, Claude, agy, DeepSeek | `vendors` trong `agent.json` của Deals |
 | `community.draft`, `community.review`, `community.similarity` | Codex, Claude, agy, DeepSeek | `models.json` cạnh `runtime-config.json` |
 
-- Deals không có DeepSeek vì tác vụ này cần tìm web.
+- Deals dùng công cụ tìm web có sẵn của DeepSeek. Chỉ `deepseek-flash` tìm được; model khác bị hãng từ chối (HTTP 400) nên bị khóa trong bảng chọn.
+- Model agy có mức suy luận trong tên (`…-high`) thì không gửi thêm mức suy luận, vì agy từ chối.
 - Tác vụ Community chưa có trong `models.json` vẫn dùng `agy_model` của `runtime-config.json`.
 - **Chạy thử** gọi lệnh `try-model` của bot trong môi trường systemd của bot, gửi một câu hỏi ngắn tới từng model đang chọn, kể cả khi chưa lưu. Lần thử tính vào hạn mức hoặc số dư.
 - **Quay về lần lưu trước** dùng lựa chọn cũ trong `model-previous.json`, cạnh nhật ký kiểm soát.

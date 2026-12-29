@@ -1,12 +1,14 @@
-"""Optional research agent running on a vendor CLI's OAuth login (Codex, Claude, agy).
+"""Optional research agent: a vendor CLI's OAuth login (Codex, Claude, agy) or the DeepSeek API key of Bot Hub.
 
 The agent only finds pages and quotes them. It never decides, writes files or runs
 commands: callers re-open every page and check each quote before using anything.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -19,7 +21,8 @@ ENVIRONMENT = set('PATH PATHEXT HOME USER LOGNAME USERNAME USERPROFILE HOMEDRIVE
                   'XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_RUNTIME_DIR '
                   'DBUS_SESSION_BUS_ADDRESS HTTP_PROXY HTTPS_PROXY NO_PROXY SSL_CERT_FILE '
                   'SSL_CERT_DIR NODE_EXTRA_CA_CERTS'.split())
-LOGIN = {'codex': 'codex login --device-auth', 'claude': 'claude auth login', 'agy': 'agy'}
+LOGIN = {'codex': 'codex login --device-auth', 'claude': 'claude auth login', 'agy': 'agy',
+         'deepseek': 'save the key again in Bot Hub'}
 
 
 class AgentUnavailable(RuntimeError):
@@ -59,12 +62,18 @@ def _agy(folder, item, schema, prompt):
             'json', '--json-schema', json.dumps(schema)]
     if item.get('model'):
         args += ['--model', item['model']]
-    if item.get('effort'):
+    # An id such as gemini-4-hydrogen-high fixes the level itself; agy refuses a second one.
+    if item.get('effort') and not re.search(r'-(?:low|medium|high|xhigh|max)$', item.get('model') or ''):
         args += ['--effort', item['effort']]
     return args + ['--print', prompt], ''
 
 
-VENDORS = {'codex': _codex, 'claude': _claude, 'agy': _agy}
+def _deepseek(folder, item, schema, prompt):
+    prompt += '\n\nReply with JSON only, matching this schema:\n' + json.dumps(schema)
+    return [sys.executable, str(Path(__file__).with_name('deepseek.py')), item.get('model') or 'deepseek-flash'], prompt
+
+
+VENDORS = {'codex': _codex, 'claude': _claude, 'agy': _agy, 'deepseek': _deepseek}
 
 
 def _answer(folder, output):

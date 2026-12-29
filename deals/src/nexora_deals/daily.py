@@ -173,7 +173,7 @@ def _describe(note, report, openings, learned, agent, problem, files):
         attend('action', problem, 'Kiểm tra kết nối và cấu hình AI trước khi thử lại.')
     elif not agent.vendors:
         attend('action', 'Chưa chọn tài khoản OAuth cho agent nên chưa tìm Grand Opening.',
-               'Đăng nhập Codex, Claude hoặc agy, rồi khai báo trong agent.json.')
+               'Kết nối Codex, Claude, agy hoặc DeepSeek trong Bot Hub, rồi chọn model.')
     elif problem:
         attend('action', 'Agent không chạy được: ' + problem, 'Đăng nhập lại vendor rồi chạy lại.')
     for key, item in report['sources'].items():

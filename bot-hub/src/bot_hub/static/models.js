@@ -60,11 +60,11 @@ const BotModels = (() => {
       search,rail,el('div',{class:'model-models'},count,list,hint),
       el('div',{class:'model-pop-foot'},effortRow,button('Xong',()=>close(true))));
 
-    const blocked=name=>!task().vendors.includes(name);
+    const blocked=(name,model)=>!task().vendors.includes(name) || Boolean(task().only?.[name] && !task().only[name].includes(model));
     // A choice of a vendor without a list, or one typed by hand, still gets every level.
     const levelsOf=(name,model)=>{
       const found=data.vendors.find(v=>v.id===name)?.models.find(m=>m.id===model);
-      const efforts=found ? found.efforts : name==='deepseek' ? [] : ['low','medium','high','xhigh','max'];
+      const efforts=found ? found.efforts : name==='deepseek' || name==='agy' && /-(low|medium|high|xhigh|max)$/.test(model) ? [] : ['low','medium','high','xhigh','max'];
       return efforts.length ? ['',...efforts] : [];
     };
     const linked=()=>data.vendors.filter(v=>v.state==='on').map(v=>v.id);
@@ -106,7 +106,7 @@ const BotModels = (() => {
         const text=fold(row.model+' '+names[row.vendor]);
         return words.length ? words.every(word=>text.includes(word)) : !vendor || row.vendor===vendor;
       });
-      const own=/^[A-Za-z0-9._:/-]{1,80}$/.test(typed) ? linked().filter(name=>!blocked(name) && (!vendor || name===vendor)
+      const own=/^[A-Za-z0-9._:/-]{1,80}$/.test(typed) ? linked().filter(name=>!blocked(name,typed) && (!vendor || name===vendor)
         && !all.some(row=>row.vendor===name && row.model===typed)).map(name=>({vendor:name,model:typed,typed:true})) : [];
       // Leaving out the primary would turn the fallback into the primary.
       const empty=!words.length && (index || (task().optional && refsOf(task()).length<2)) ? [{empty:true}] : [];
@@ -115,7 +115,7 @@ const BotModels = (() => {
       count.textContent=(words.length?'Kết quả tìm':vendor?names[vendor]:'Tất cả hãng')+' · '+found.length+' model';
       list.replaceChildren(...shown.map((row,i)=>{
         if (row.empty) return el('div',{id:'model-option-'+i,class:'model-option',role:'option'},el('span',{class:'model-name'},index?'Không có dự phòng':'Không dùng model'));
-        const off=blocked(row.vendor);
+        const off=blocked(row.vendor,row.model);
         const note=off?'Không tìm được web':!linked().includes(row.vendor)?'Chưa kết nối':!vendor || words.length?names[row.vendor]:'';
         return el('div',{id:'model-option-'+i,class:'model-option',role:'option','aria-disabled':off && 'true'},vendorLogo(row.vendor,row.model),
           el('span',{class:'model-name'},row.typed?'Dùng ID “'+row.model+'”':row.model || 'Mặc định của hãng'),note && el('small',null,note));
@@ -143,7 +143,7 @@ const BotModels = (() => {
     }
 
     function choose(entry) {
-      if (!entry || (!entry.empty && blocked(entry.vendor))) return;
+      if (!entry || (!entry.empty && blocked(entry.vendor,entry.model))) return;
       if (entry.empty) {
         if (value()) change(task(),index,null);
         return close(true);

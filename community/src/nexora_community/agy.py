@@ -160,6 +160,8 @@ def _command(choice: dict, prompt: str) -> tuple[list[str], str]:
     """Command line and stdin. No vendor gets tools: the prompt carries text written by strangers."""
     vendor, model, effort = choice.get("vendor", "agy"), choice["model"], choice.get("effort")
     if vendor == "agy":
+        if re.search(r"-(?:low|medium|high|xhigh|max)$", model):
+            effort = None  # the id fixes the level itself; agy refuses a second one
         return [
             CLI, "-p", prompt, "--model", model, *(["--effort", effort] if effort else []), "--mode", "plan", "--sandbox",
             "--no-server", "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "70s",

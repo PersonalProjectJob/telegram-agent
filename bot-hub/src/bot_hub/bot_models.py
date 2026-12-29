@@ -25,8 +25,9 @@ CACHE = 600  # seconds a model list is kept
 MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
 EFFORT = re.compile(r"[a-z]{0,10}")
 LEVELS = ["low", "medium", "high", "xhigh", "max"]
+FIXED = re.compile(r"-(?:low|medium|high|xhigh|max)$")  # an agy id that carries its level; agy refuses a second one
 TASKS = {
-    "deals.research": ("Tìm Grand Opening", "Nexora Deals", ("codex", "claude", "agy"),
+    "deals.research": ("Tìm Grand Opening", "Nexora Deals", ("codex", "claude", "agy", "deepseek"),
                        "Model tìm trang web về cửa hàng sắp khai trương tại Mỹ và trích dẫn nguồn. Bot tự mở lại từng trang "
                        "để kiểm tra. Model chính lỗi hoặc hết hạn mức thì chuyển sang dự phòng."),
     "community.draft": ("Soạn nội dung", "Nexora Community", ("codex", "claude", "agy", "deepseek"),
@@ -36,6 +37,8 @@ TASKS = {
     "community.similarity": ("Kiểm tra trùng ý", "Nexora Community", ("codex", "claude", "agy", "deepseek"),
                              "So các bản nháp với nhau và với luồng để tìm ý trùng."),
 }
+# DeepSeek searches the web with this model alone; the others answer HTTP 400.
+ONLY = {"deals.research": {"deepseek": ["deepseek-flash"]}}
 # Claude Code has no list command. Its aliases always mean the newest model.
 CLAUDE = [dict(id="opus", efforts=LEVELS), dict(id="sonnet", efforts=LEVELS), dict(id="haiku", efforts=[]),
           dict(id="fable", efforts=LEVELS)]
@@ -53,8 +56,12 @@ def codex_models(output: str) -> list[dict]:
 
 
 def agy_models(output: str) -> list[dict]:
-    names = re.findall(r"(?<![\w./-])(?:gemini|claude|gpt)[a-z0-9.-]*\d[a-z0-9.-]*(?<![.-])", output)
-    return [dict(id=name, efforts=LEVELS) for name in dict.fromkeys(names)]
+    names = re.findall(r"(?m)^[\s*>-]*((?:gemini|claude|gpt)-[a-z0-9.-]*[a-z0-9])(?=\s|$)", output)
+    return [dict(id=name, efforts=[] if FIXED.search(name) else LEVELS) for name in dict.fromkeys(names)]
+
+
+def level_of(vendor: str, model: str, effort: str) -> str:
+    return "" if vendor == "agy" and FIXED.search(model) else effort
 
 
 def deepseek_models(key: str) -> list[dict]:
@@ -110,7 +117,10 @@ class BotModels:
                     or not isinstance(item.get("model"), str) or not MODEL.fullmatch(item["model"])
                     or not isinstance(item.get("effort", ""), str) or not EFFORT.fullmatch(item.get("effort", ""))):
                 raise AccountError(400, "Hãng, model hoặc mức suy luận không hợp lệ.")
-            refs.append(dict(vendor=item["vendor"], model=item["model"], effort=item.get("effort", "")))
+            if item["model"] not in ONLY.get(task, {}).get(item["vendor"], [item["model"]]):
+                raise AccountError(400, f"{item['model']} không tìm được web nên không dùng được cho tác vụ này.")
+            refs.append(dict(vendor=item["vendor"], model=item["model"],
+                             effort=level_of(item["vendor"], item["model"], item.get("effort", ""))))
         if len(refs) == 2 and refs[0] == refs[1]:
             raise AccountError(400, "Model dự phòng trùng model chính.")
         return refs
@@ -119,7 +129,8 @@ class BotModels:
         service, name = task.split(".")
         raw = _read_json(self.files[service], {})
         rows = (raw.get("vendors") if service == "deals" else raw.get(name)) if isinstance(raw, dict) else None
-        rows = [dict(vendor=row["vendor"], model=str(row.get("model") or ""), effort=str(row.get("effort") or ""))
+        rows = [dict(vendor=row["vendor"], model=str(row.get("model") or ""),
+                     effort=level_of(row["vendor"], str(row.get("model") or ""), str(row.get("effort") or "")))
                 for row in rows if isinstance(row, dict) and row.get("vendor") in TASKS[task][2]] if isinstance(rows, list) else []
         if not rows and service == "community":
             return [dict(vendor="agy", model=self.default_model(), effort="")]
@@ -189,7 +200,7 @@ class BotModels:
                                   if row["state"] != "missing" else [], accounts))
         with self.lock:
             kept = _read_json(self.previous, {})
-            tasks = [dict(id=task, title=title, bot=bot, note=note, vendors=vendors, refs=self._saved(task),
+            tasks = [dict(id=task, title=title, bot=bot, note=note, vendors=vendors, only=ONLY.get(task, {}), refs=self._saved(task),
                           optional=task.startswith("deals"), previous=isinstance(kept, dict) and task in kept)
                      for task, (title, bot, vendors, note) in TASKS.items() if task.split(".")[0] in self.files]
             trials = [dict(state, service=key[0], vendor=key[1], model=key[2], effort=key[3]) for key, state in self.trials.items()]
