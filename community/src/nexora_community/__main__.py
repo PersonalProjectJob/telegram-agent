@@ -33,7 +33,13 @@ def main(argv: list[str] | None = None) -> int:
     run_cmd = sub.add_parser("runner", help="Run pilot Playwright runner")
     run_cmd.add_argument("args", nargs=argparse.REMAINDER)
 
-    opts = parser.parse_args(argv)
+    # argparse.REMAINDER rejects a leading option such as `rotation --audit`.
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) > 1 and args[0] in {"rotation", "draft-agy", "runner"} and args[1] != "--":
+        args.insert(1, "--")
+    opts = parser.parse_args(args)
+    if getattr(opts, "args", None) and opts.args[0] == "--":
+        opts.args = opts.args[1:]
     if opts.command == "sync-activity":
         result = activity.sync_activity(
             roster_path=opts.roster,

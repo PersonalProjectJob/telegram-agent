@@ -209,8 +209,8 @@ def apply_content_action(account, draft, content_id, operation, text) -> None:
 
         base = f"https://{rotation.conversation.API_HOST}{rotation.conversation.API_BASE}"
         is_post = draft["action"] == "post"
-        with rotation.chromium() as browser, browser.new_context(
-                storage_state=str(rotation.session(account)), service_workers="block") as context:
+        with rotation.chromium() as browser, rotation.prod.session_context(
+                browser, rotation.session(account), service_workers="block") as context:
             page = context.new_page()
             page.set_default_timeout(6500)
             page.route("**/*", lambda route: guard(route))

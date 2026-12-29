@@ -13,9 +13,10 @@ import signal
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from zoneinfo import ZoneInfo
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from . import guard as guard_mod, paths
 
@@ -29,6 +30,12 @@ DRAFTS = BASE / "drafts.json"
 os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(paths.browsers_dir())
 os.umask(0o077)
 GUARD_LOCK = threading.Lock()
+SESSION_EXPIRED = "Phiên đăng nhập đã hết hạn, cần đăng nhập lại"
+
+
+class SessionExpired(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(SESSION_EXPIRED)
 
 
 def now() -> dt.datetime:
@@ -83,9 +90,45 @@ def article_snapshot(target, row: dict) -> dict:
     return {"title": row["title"], "author": row["author"], "body": body[:3500]}
 
 
+def auth_tokens(state: dict) -> str | None:
+    for origin in state.get("origins", []):
+        if origin.get("origin") == ORIGIN:
+            for item in origin.get("localStorage", []):
+                if item["name"].endswith("nexora_auth_tokens") and "refreshToken" in item["value"]:
+                    return item["value"]
+    return None
+
+
+def keep_session(context, profile, before: str | None) -> None:
+    """Save tokens the site renewed; the old refresh token stops working."""
+    try:
+        state = context.storage_state()
+    except PlaywrightError:
+        return
+    tokens = auth_tokens(state)
+    # A changed file means someone signed in again meanwhile; theirs is newer.
+    if tokens and tokens != before and auth_tokens(read_json(profile)) == before:
+        save(profile, state)
+
+
+@contextmanager
+def session_context(browser, profile, **options):
+    before = auth_tokens(read_json(profile))
+    with browser.new_context(storage_state=str(profile), **options) as context:
+        try:
+            yield context
+        finally:
+            keep_session(context, profile, before)
+
+
 def feed(page, account: dict):
     nav = page.get_by_role("navigation", name="Community sections")
-    nav.get_by_role("button", name="Feed", exact=True).click(timeout=9000)
+    button = nav.get_by_role("button", name="Feed", exact=True)
+    sign_in = page.get_by_role("button", name="Sign in with password", exact=True)
+    button.or_(sign_in).first.wait_for(timeout=9000)
+    if sign_in.is_visible():
+        raise SessionExpired()
+    button.click(timeout=9000)
     page.get_by_role("heading", name="Recent posts", exact=True).wait_for(timeout=10000)
     side = page.get_by_role("complementary").first.inner_text(timeout=5000)
     if account["type"] == "Personal" and (account["display_name"] not in side or account["staff_id"] not in side):
@@ -99,12 +142,13 @@ def login(page, account: dict, password: str, profile) -> None:
     route = account_route(account)
     login_url = ORIGIN + "/login?returnPath=" + route.replace("/", "%2F")
     page.goto(login_url, wait_until="domcontentloaded", timeout=15000)
-    page.get_by_role("tab", name=account["type"], exact=True).click(timeout=8000)
-    page.get_by_role("textbox", name="Email").fill(account["email"])
+    page.get_by_role("button", name="Sign in with password", exact=True).click(timeout=8000)
+    page.get_by_role("textbox", name="Email", exact=True).fill(account["email"])
     page.locator("input[type=password]").fill(password)
     page.get_by_role("button", name="Log in", exact=True).click(timeout=5000)
     page.wait_for_url(re.compile(r"^https://nexoratouch\.com/" + route.split("/")[1] + r"(?:/|$)"), timeout=23000)
-    feed(page, account)
+    # Community may show another display name for the same staff record, as in rotation.feed_for.
+    feed(page, dict(account, display_name=account["staff_id"]) if account["type"] == "Personal" else account)
     save(profile, page.context.storage_state())
 
 
@@ -266,27 +310,26 @@ def main(argv: list[str] | None = None) -> int:
             threading.Thread(target=watch_source, args=(item,), daemon=True).start()
         with sync_playwright() as play:
             browser = play.chromium.launch(headless=True, timeout=10000)
-            context = browser.new_context(storage_state=None if opts.login else str(profile))
-            page = context.new_page()
             if opts.login:
-                login(page, account, json.load(sys.stdin)["password"], profile)
+                login(browser.new_context().new_page(), account, json.load(sys.stdin)["password"], profile)
                 emit("session_verified", identity=account["display_name"], account_type=account["type"])
                 return 0
-            page.goto(ORIGIN + account_route(account), wait_until="domcontentloaded", timeout=15000)
-            region = feed(page, account)
-            if opts.inspect:
-                print(
-                    json.dumps(
-                        region.get_by_role("article").evaluate_all(
-                            "(posts) => posts.slice(0,24).map(p=>({title:p.querySelector('h3')?.innerText,author:p.querySelector('p')?.innerText,excerpt:p.innerText.slice(0,550)}))"
+            with session_context(browser, profile) as context:
+                page = context.new_page()
+                page.goto(ORIGIN + account_route(account), wait_until="domcontentloaded", timeout=15000)
+                region = feed(page, account)
+                if opts.inspect:
+                    print(
+                        json.dumps(
+                            region.get_by_role("article").evaluate_all(
+                                "(posts) => posts.slice(0,24).map(p=>({title:p.querySelector('h3')?.innerText,author:p.querySelector('p')?.innerText,excerpt:p.innerText.slice(0,550)}))"
+                            ),
+                            ensure_ascii=False,
                         ),
-                        ensure_ascii=False,
-                    ),
-                    flush=True,
-                )
-                return 0
-            interact(page, region, item, state, account)
-            save(profile, context.storage_state())
+                        flush=True,
+                    )
+                    return 0
+                interact(page, region, item, state, account)
     return 0
 
 
