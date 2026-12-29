@@ -1,4 +1,4 @@
-"""AGY CLI drafting, content moderation, and similarity checks for Nexora Community."""
+"""AI drafting, content moderation, and similarity checks for Nexora Community. agy unless Bot Hub chose another model."""
 
 from __future__ import annotations
 
@@ -13,16 +13,18 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
-from . import guard as guard_mod, paths, runtime_config
+from . import guard as guard_mod, models, paths, runtime_config
 
 MODEL = runtime_config.DEFAULTS["agy_model"]
 ACTIONS = {"reply", "ask", "follow", "skip"}
 CLI = os.environ.get("NEXORA_AGY_CLI") or shutil.which("agy") or "/usr/local/bin/agy"
 PARALLEL = runtime_config.DEFAULTS["parallel"]
+CHOICES: dict = {}  # task -> primary and fallback, see models.py
 
 
 def apply_runtime(cfg: dict) -> None:
@@ -105,45 +107,110 @@ def guard(seconds: int) -> str | None:
 # One CLI process handles one run, including its parallel workers and retries.
 RUN_ID = None
 TELEMETRY = None
-OBSERVED = set()
+OBSERVED = set()  # models that answered in this run, and their vendors
+USED = set()
 
 
 def begin_run(run_id):
-    global RUN_ID, TELEMETRY
-    RUN_ID, TELEMETRY = run_id, None
+    global RUN_ID, TELEMETRY, CHOICES
+    RUN_ID, TELEMETRY, CHOICES = run_id, None, models.load()
     OBSERVED.clear()
+    USED.clear()
     if os.environ.get("LISTENER_AI_CONFIG"):
         from agentfleet_common.listener_ai import configured
         TELEMETRY = configured("community", run_id)
 
 
+def chosen(task: str) -> list[dict]:
+    if TELEMETRY:
+        return [TELEMETRY.tasks[task][0]]
+    return CHOICES.get(task) or [{"vendor": "agy", "model": MODEL, "effort": ""}]
+
+
 def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
-    if stop.is_set():
-        raise RuntimeError("guard_stop")
-    choice = TELEMETRY.tasks[task][0] if TELEMETRY else None
-    attempt = TELEMETRY.attempt(task, choice, dna) if choice else None
-    outcome = "error"
-    try:
-        response = _invoke(prompt, stop, choice["model"] if choice else MODEL, attempt)
-        outcome = "ok"
-        return response
-    except RuntimeError as error:
-        if str(error) == "timeout":
-            outcome = "timeout"
-        raise
-    finally:
-        if attempt:
-            attempt.finish(outcome)
+    """The primary, then the fallback when it is out of quota, signed out or gives no usable answer.
+
+    Both share one deadline, because every stage plans with CALL_WINDOW for a call.
+    """
+    deadline, failure = time.monotonic() + CLI_DEADLINE, None
+    for choice in chosen(task):
+        if stop.is_set():
+            raise RuntimeError("guard_stop")
+        if failure and deadline - time.monotonic() < 20:
+            break
+        attempt = TELEMETRY.attempt(task, choice, dna) if TELEMETRY else None
+        outcome = "error"
+        try:
+            response = _invoke(prompt, stop, choice, attempt, deadline)
+            outcome = "ok"
+            return response
+        except (RuntimeError, ValueError, OSError) as error:
+            if str(error) == "timeout":
+                outcome = "timeout"
+            if str(error) == "guard_stop":
+                raise
+            failure = error
+        finally:
+            if attempt:
+                attempt.finish(outcome)
+    raise failure
 
 
-def _invoke(prompt, stop, model, attempt):
-    cmd = [
-        CLI, "-p", prompt, "--model", model, "--mode", "plan", "--sandbox",
-        "--no-server", "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "70s",
-    ]
+def _command(choice: dict, prompt: str) -> tuple[list[str], str]:
+    """Command line and stdin. No vendor gets tools: the prompt carries text written by strangers."""
+    vendor, model, effort = choice.get("vendor", "agy"), choice["model"], choice.get("effort")
+    if vendor == "agy":
+        return [
+            CLI, "-p", prompt, "--model", model, *(["--effort", effort] if effort else []), "--mode", "plan", "--sandbox",
+            "--no-server", "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "70s",
+        ], ""
+    if vendor == "deepseek":
+        return [sys.executable, str(Path(__file__).with_name("deepseek.py")), model], prompt
+    # The CLIs of Bot Hub lie next to agy.
+    program = shutil.which(vendor, path=str(Path(CLI).parent)) or shutil.which(vendor)
+    if not program:
+        raise RuntimeError("not_installed")
+    if vendor == "claude":
+        return [
+            program, "--print", "--output-format", "json", "--restricted", "--tools", "", "--permission-mode", "dontAsk",
+            "--strict-mcp-config", "--no-session-persistence", "--model", model, *(["--effort", effort] if effort else []),
+        ], prompt
+    return [
+        program, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+        "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "apps", "-c", 'web_search="disabled"',
+        "--color", "never", "--output-last-message", "answer.txt", "--model", model,
+        *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []), "-",
+    ], prompt
+
+
+def _environment() -> dict:
+    """Without API keys and gateway addresses: some would silently replace the signed-in account."""
+    return {key: value for key, value in os.environ.items()
+            if not re.search(r"API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL", key, re.I)}
+
+
+def _failure(hint: str) -> RuntimeError:
+    for code, pattern in (
+        ("quota", r"429|quota|rate.limit|usage.limit|resource.exhausted"),
+        ("auth", r"\bauth\b|authenticat|unauthorized|401|(?:required|please).*(?:sign|log).?in|not logged in"),
+        ("timeout", r"time.?out|timed.out|deadline"),
+    ):
+        if re.search(pattern, hint, re.I):
+            return RuntimeError(code)
+    return RuntimeError("cli_failure")
+
+
+def _parsed(response: str):
+    fence = chr(96) * 3
+    response = re.sub(r"\A" + fence + r"(?:json)?\s*|\s*" + fence + r"\Z", "", response.strip(), flags=re.I)
+    return json.loads(response)
+
+
+def _invoke(prompt, stop, choice, attempt, deadline):
+    cmd, stdin = _command(choice, prompt)
+    vendor = choice.get("vendor", "agy")
     if stop.is_set():
         raise RuntimeError("guard_stop")
-    started = time.monotonic()
     popen_kwargs: dict = {}
     if os.name == "posix":
         popen_kwargs["start_new_session"] = True
@@ -151,7 +218,8 @@ def _invoke(prompt, stop, model, attempt):
         with subprocess.Popen(
             cmd,
             cwd=cwd,
-            stdin=subprocess.DEVNULL,
+            env=_environment(),
+            stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -161,12 +229,33 @@ def _invoke(prompt, stop, model, attempt):
         ) as proc:
             while True:
                 try:
-                    stdout, stderr = proc.communicate(timeout=0.5)
+                    stdout, stderr = proc.communicate(stdin or None, timeout=0.5)
                     break
-                except subprocess.TimeoutExpired:
-                    if stop.is_set() or time.monotonic() - started >= CLI_DEADLINE:
+                except subprocess.TimeoutExpired as waiting:
+                    stdin = ""  # Python keeps what is left of it and refuses to be given it again.
+                    # A signed-out agy waits 60 s for someone to log in, which would leave the fallback no time.
+                    if b"Waiting for authentication" in (waiting.stderr or b""):
+                        stop_process(proc)
+                        raise RuntimeError("auth")
+                    if stop.is_set() or time.monotonic() >= deadline:
                         stop_process(proc)
                         raise RuntimeError("guard_stop" if stop.is_set() else "timeout")
+        saved = Path(cwd, "answer.txt")
+        answer = saved.read_text("utf-8", "replace") if saved.is_file() else ""
+    if vendor != "agy":
+        reply = {}
+        if vendor != "codex":
+            try:
+                reply = json.loads(stdout)
+            except ValueError:
+                pass
+            reply = reply if isinstance(reply, dict) else {}
+            answer = reply.get("result" if vendor == "claude" else "response") or ""
+        if proc.returncode or reply.get("is_error") or not isinstance(answer, str) or not answer.strip():
+            raise _failure(f"{stderr} {answer if reply.get('is_error') else ''} {stdout if vendor == 'codex' else ''}")
+        OBSERVED.add(choice["model"])
+        USED.add(vendor)
+        return _parsed(answer)
     events = []
     for line in stdout.splitlines():
         try:
@@ -179,23 +268,13 @@ def _invoke(prompt, stop, model, attempt):
     observed = result.get("model")
     if isinstance(observed, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", observed):
         OBSERVED.add(observed)
+        USED.add(vendor)
     steps = [e.get("step_update", {}).get("step_type", "") for e in events if e.get("event") == "step_update"]
     if any(re.search(r"tool|command|shell|browser|mcp|file", step, re.I) for step in steps):
         raise RuntimeError("unexpected_tool_activity")
     if proc.returncode or result.get("status") != "SUCCESS":
-        hint = str(result.get("error") or "") + " " + stderr
-        for code, pattern in (
-            ("quota", r"429|quota|rate.limit|resource.exhausted"),
-            ("auth", r"authenticat|required.*sign.in"),
-            ("timeout", r"time.?out|timed.out|deadline"),
-        ):
-            if re.search(pattern, hint, re.I):
-                raise RuntimeError(code)
-        raise RuntimeError("cli_failure")
-    response = result.get("response") or ""
-    fence = chr(96) * 3
-    response = re.sub(r"\A" + fence + r"(?:json)?\s*|\s*" + fence + r"\Z", "", response.strip(), flags=re.I)
-    return json.loads(response)
+        raise _failure(str(result.get("error") or "") + " " + stderr)
+    return _parsed(result.get("response") or "")
 
 
 def build_draft_prompt(account: dict, thread: str) -> str:
@@ -328,6 +407,23 @@ def resume_stage(function, items, deadline, note):
     return [completed[index] for index in range(len(items))], reason
 
 
+def try_model() -> int:
+    """Bot Hub's trial: the choice on stdin, a harmless question, the same path as a real call."""
+    global CHOICES
+    choice = models.choice(json.loads(sys.stdin.read()))
+    if not choice:
+        print(json.dumps({"ok": False, "reason": "cli_failure"}))
+        return 1
+    CHOICES = {"draft": [choice]}
+    try:
+        answer = call('Reply with exactly this JSON object and nothing else: {"ok": true}', threading.Event())
+        reason = "" if answer == {"ok": True} else "bad_answer"
+    except (RuntimeError, ValueError, OSError) as error:
+        reason = str(error) if isinstance(error, RuntimeError) else "not_installed" if isinstance(error, OSError) else "bad_answer"
+    print(json.dumps({"ok": not reason, "reason": reason}))
+    return 1 if reason else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify", choices=["ask", "dedup"])
@@ -374,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
             row = dict(event=name, time=dt.datetime.now().astimezone().isoformat(), run_id=run_id, **values)
             file.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    event("start", engine="agy", requested=TELEMETRY.tasks["draft"][0]["model"] if TELEMETRY else MODEL, case_id=case_id, parallel=PARALLEL, mode="draft", prompt_version=PROMPT_VERSION)
+    event("start", engine="agy", requested=chosen("draft")[0]["model"], case_id=case_id, parallel=PARALLEL, mode="draft", prompt_version=PROMPT_VERSION)
     deadline = started + WINDOW
 
     def paused(pause_reason, remaining):

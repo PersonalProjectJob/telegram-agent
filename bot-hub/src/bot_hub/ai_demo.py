@@ -137,6 +137,32 @@ def agent_accounts():
         KeyStore(Path(folder.name)/"deepseek.json", balance))
 
 
+_LOGIN = """
+import json, pathlib, sys, time
+folder, key, password = pathlib.Path(sys.argv[1]), sys.argv[4], json.load(sys.stdin)["password"]
+time.sleep(2)
+if not password.endswith("demo"):
+    print(json.dumps(dict(status="login_failed", reason="Nexora b\\u00e1o sai email ho\\u1eb7c m\\u1eadt kh\\u1ea9u")))
+    sys.exit(1)
+number = key.removeprefix("dna")
+for name, row in (("sessions", {}), ("credentials", dict(email=f"dna{number}@example.com", password=password))):
+    (folder/name).mkdir(exist_ok=True)
+    (folder/name/(key+".json")).write_text(json.dumps(row))
+print(json.dumps(dict(status="session_renewed")))
+"""
+
+
+def community_logins(admin):
+    """A stand-in for the bot: any password that ends in `demo` works."""
+    import sys
+    from .agent_accounts import Launcher
+    from .community_logins import CommunityLogins
+    launcher = Launcher()
+    launcher.units = False
+    folder = str(admin.sessions_dir.parent)
+    return CommunityLogins(admin, "", launcher, lambda unit: ([sys.executable, "-I", "-c", _LOGIN, folder], {}))
+
+
 def main():
     from .config import load
     from .server import HubServer
@@ -144,14 +170,14 @@ def main():
         base = Path(folder)
         def save(name, obj):
             (base/name).write_text(json.dumps(obj),encoding="utf8")
-        save("roster.json",dict(accounts=[dict(dna=n, display_name=name, type=kind)
-                                          for n,name,kind in ROSTER]))
+        save("roster.json",dict(accounts=[dict(dna=n, display_name=name, type=kind, email=f"dna{i}@example.com")
+                                          for i,(n,name,kind) in enumerate(ROSTER)]))
         (base/"events.jsonl").write_text(
             "\n".join(json.dumps(row) for row in demo_events(datetime.now(VN))),encoding="utf8")
         save("config.json",dict(bind="127.0.0.1:8891",demo=True,activity_dir="activity",
             bots=[dict(id="nexora-"+name,name="Nexora "+name.title()) for name in
                   ("community","deals","triage","report","scanner","monitor","archive")],
-            management=dict(enabled=True,community=dict(roster_path="roster.json",events_path="events.jsonl"))))
+            management=dict(enabled=True,community=dict(roster_path="roster.json",events_path="events.jsonl",sessions_dir="sessions"))))
         with HubServer(load(base/"config.json")) as server:
             print("http://127.0.0.1:8891/#admin=ai",flush=True)
             server.serve_forever()

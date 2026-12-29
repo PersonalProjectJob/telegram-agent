@@ -13,7 +13,8 @@ Repository chỉ chứa **source code** và mẫu `roster.example.json` (email p
 | `NEXORA_COMMUNITY_PROD_DIR` | `/data/repos/nexora-bot-hub/data/community-prod` | `sessions/*.json`, `rotation/events.jsonl`, `browsers/`, `venv/` |
 | `NEXORA_COMMUNITY_ROSTER` | `<draft_dir>/roster.json` | Đường dẫn file roster |
 | `NEXORA_COMMUNITY_ACTIVITY_DIR` | `/data/repos/nexora-bot-hub/data/bot-activity` | Thư mục báo cáo Bot Hub (`nexora-community/`) |
-| `NEXORA_COMMUNITY_RUNTIME_CONFIG` | `<prod_dir>/runtime-config.json` | Tham số hoạt động chỉnh từ Bot Hub (cooldown, `parallel`, `agy_model`, priority DNA, bài chặn comment) |
+| `NEXORA_COMMUNITY_RUNTIME_CONFIG` | `<prod_dir>/runtime-config.json` | Tham số hoạt động chỉnh từ Bot Hub (cooldown, `parallel`, priority DNA, bài chặn comment) |
+| `NEXORA_COMMUNITY_PROD_DIR`/`models.json` | không có | Model chính và dự phòng của `draft`, `review`, `similarity`, chọn từ Bot Hub. Thiếu tác vụ nào thì tác vụ đó dùng `agy_model` |
 
 **Không bao giờ** commit `roster.json` thật, email thật, cookie hay `sessions/*.json` vào Git.
 
@@ -49,7 +50,13 @@ Các file mẫu nằm trong `systemd/`:
 
 ## Đăng nhập lại persona
 
-Khi audit hoặc lượt chạy báo `no_session` với lý do "Phiên đăng nhập đã hết hạn", website đã từ chối refresh token và phải đăng nhập lại bằng mật khẩu. `ACCOUNT` là phần trước `@` của email trong roster, trùng tên file trong `sessions/`. Mật khẩu chỉ đi qua stdin, không lưu lại:
+Trong Bot Hub, mở bot Nexora Community, tab **Personas**, bấm **Đăng nhập Nexora** và nhập mật khẩu cho từng tài khoản. Bot đăng nhập bằng Playwright, kiểm tra đúng persona rồi mới thay session và lưu mật khẩu.
+
+- Khi phiên hết hạn, `rotation` và `rotation --audit` tự đăng nhập lại bằng mật khẩu đã lưu, kể cả khi dry-run.
+- Mật khẩu nằm trong `$NEXORA_COMMUNITY_PROD_DIR/credentials/*.json` (quyền `0600`, không mã hóa), gắn với email đã nhập. Không commit và không sao chép thư mục này.
+- Nếu Nexora từ chối mật khẩu, bot không thử lại cho tới khi nhập mật khẩu mới, để tránh khóa tài khoản. Lỗi tạm thời được thử lại sau 30 phút.
+
+Cách dự phòng khi không mở được Bot Hub. `ACCOUNT` là phần trước `@` của email trong roster; bỏ `--remember` nếu không muốn lưu mật khẩu:
 
 ```bash
 cd /data/repos/nexora-bot-hub/community
@@ -57,7 +64,7 @@ export PYTHONPATH="$PWD/src" NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hu
 PY=$NEXORA_COMMUNITY_PROD_DIR/venv/bin/python
 read -rsp 'Mật khẩu: ' PW; echo
 printf '%s' "$PW" | "$PY" -c 'import json,sys; print(json.dumps({"password": sys.stdin.read()}))' \
-  | "$PY" -m nexora_community runner --login ACCOUNT; unset PW
+  | "$PY" -m nexora_community runner --login ACCOUNT --remember; unset PW
 ```
 
 Sau đó chạy `systemctl --user start nexora-community-audit.service` để kiểm tra. Mỗi lần mở trang, bot tự lưu token mới mà website cấp vào file session; phiên bỏ không quá 30 ngày vẫn sẽ hết hạn.

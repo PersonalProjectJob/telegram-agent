@@ -47,7 +47,7 @@ Trụ sở lấy từ Wikidata, toạ độ từ US Census. Không có địa ch
 
 ## Agent OAuth (tuỳ chọn)
 
-Dùng để tìm Grand Opening và trụ sở còn thiếu. `<data>/agent.json`, thử lần lượt theo thứ tự:
+Dùng để tìm Grand Opening và trụ sở còn thiếu. `<data>/agent.json` (chọn model trong Bot Hub, trang **AI & Provider**), thử lần lượt theo thứ tự:
 
 ```json
 {"timeout_seconds": 900, "total_seconds": 2400, "vendors": [{"vendor": "codex", "model": "", "effort": ""}, {"vendor": "claude"}, {"vendor": "agy"}]}

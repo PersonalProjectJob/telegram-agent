@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from . import activity, agy, conversation, runner as prod, runtime_config
+from . import activity, agy, conversation, runner as prod, runtime_config, signin
 ROOT = prod.BASE / "rotation"
 EVENTS = ROOT / "events.jsonl"
 RUNBOOK = ROOT / "runbook.md"
@@ -138,6 +138,17 @@ def browser_feed(account, browser=None, post_id=None):
             route += "/posts/" + post_id
         page.goto(prod.ORIGIN + route, wait_until="domcontentloaded", timeout=15000)
         yield page, publish_region(page, account, post_id)
+
+def renew_session(slot, account, browser):
+    """Sign in again with the saved password, or raise SessionExpired with what the operator must do."""
+    guard(60)
+    try:
+        renewed = signin.renew(browser, account, session(account), feed_for)
+    except signin.LoginFailed as error:
+        raise prod.SessionExpired(f"Tự đăng nhập lại không được: {error}") from None
+    if not renewed:
+        raise prod.SessionExpired()
+    report(slot, account, "session_renewed")
 
 @contextmanager
 def watch_source(slot):
@@ -1007,13 +1018,19 @@ def process_batch(path, state, accounts, roster, deadline, dry_run, recent):
             for account in pending:
                 if time.monotonic() + 95 >= deadline:
                     raise SourcePause("Nexora stage deadline")
+                def capture_followup():
+                    return conversation.capture_reply(account, browser, session(account), feed_for,
+                                                      handled, known_authors,
+                                                      lambda title, post_id: not comments_disabled(title, post_id)
+                                                      and not target_keys(title, post_id) & (used | reply_cooldown),
+                                                      None if dry_run else lambda target: remember_reply(
+                                                          account, {"reply": target}, "already_answered"))
                 try:
-                    followup = conversation.capture_reply(account, browser, session(account), feed_for,
-                                                         handled, known_authors,
-                                                         lambda title, post_id: not comments_disabled(title, post_id)
-                                                         and not target_keys(title, post_id) & (used | reply_cooldown),
-                                                         None if dry_run else lambda target: remember_reply(
-                                                             account, {"reply": target}, "already_answered"))
+                    try:
+                        followup = capture_followup()
+                    except prod.SessionExpired:
+                        renew_session(slot, account, browser)
+                        followup = capture_followup()
                     if followup:
                         followups[account["dna"]] = followup
                         target = followup["target"]
@@ -1134,7 +1151,12 @@ def run(args):
                     report("audit", account, "no_session")
                     continue
                 try:
-                    with watch_source("audit"), browser_feed(account):
+                    with watch_source("audit"), chromium() as browser:
+                        try:
+                            with browser_feed(account, browser):
+                                pass
+                        except prod.SessionExpired:
+                            renew_session("audit", account, browser)
                         report("audit", account, "session_verified", author=account_key(account))
                 except SourcePause:
                     raise
@@ -1214,7 +1236,8 @@ def run(args):
     finally:
         statuses = {a["display_name"]: state["entries"][a["dna"]]["status"] for a in accounts}
         status = "finished" if cycle_complete(state) else "cycle_incomplete"
-        report(slot, None, status, model=next(iter(agy.OBSERVED)) if len(agy.OBSERVED) == 1 else None, reason=", ".join(f"{a}: {s}" for a, s in statuses.items()))
+        report(slot, None, status, model=", ".join(sorted(agy.OBSERVED)) or None,
+               vendor=" · ".join(sorted(agy.USED)) or None, reason=", ".join(f"{a}: {s}" for a, s in statuses.items()))
         try:
             activity.sync_activity(days=2)
         except Exception as sync_error:

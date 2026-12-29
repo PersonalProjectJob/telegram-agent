@@ -20,7 +20,7 @@ ACTIONS = {"post": "Đăng bài", "comment": "Bình luận", "like": "Thích", "
 RESULTS = {
     "verified": "Đã xác minh", "already_present": "Đã có sẵn", "skip": "Bỏ lượt",
     "dry_run": "Chạy thử", "ready": "Sẵn sàng", "sending": "Đang gửi",
-    "session_verified": "Phiên hợp lệ", "no_session": "Thiếu phiên đăng nhập",
+    "session_verified": "Phiên hợp lệ", "session_renewed": "Đã đăng nhập lại", "no_session": "Thiếu phiên đăng nhập",
     "reconcile_required": "Cần đối soát", "candidate_assigned": "Đã phân bài",
     "reply_found": "Có phản hồi", "source_pause": "Tạm dừng nguồn",
     "target_unavailable": "Không mở được bài", "target_deferred": "Hoãn xử lý",
@@ -37,7 +37,7 @@ def _level(status: str) -> str:
         return "action"
     if status in {"target_changed", "target_unavailable", "source_pause", "target_deferred"}:
         return "warning"
-    if status in {"verified", "already_present", "skip", "dry_run", "session_verified"}:
+    if status in {"verified", "already_present", "skip", "dry_run", "session_verified", "session_renewed"}:
         return "ok"
     return "unknown"
 
