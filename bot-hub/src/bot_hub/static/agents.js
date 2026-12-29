@@ -3,7 +3,7 @@
 // Sign-in of the Agent CLIs on the Hub's own machine. Works without Listener. Labels go through text nodes.
 const BotAgents = (() => {
   const states = {on:['Đã kết nối','good'], off:['Chưa kết nối',''], missing:['Chưa cài trên máy chủ','warn'],
-    unknown:['Chưa rõ trạng thái','warn']};
+    unknown:['Chưa rõ trạng thái','warn'], invalid:['Khóa bị từ chối','bad']};
   let request=0, timer, data=null, form=null, shownRows='', shownJob='', watching=null, notice=null;
   let rows, tools;
   const running = () => Boolean(data?.job && !['done','failed','cancelled'].includes(data.job.phase));
@@ -28,7 +28,7 @@ const BotAgents = (() => {
     tools=el('div',{class:'agent-tools',hidden:'true'});
     $('agent-panel').replaceChildren(el('section',{class:'card ai-section'},
       el('div',{class:'ai-head'},el('h2',null,'Tài khoản Agent'),button('Kiểm tra lại',()=>load(true))),
-      el('div',null,text('Đăng nhập Agent CLI trên máy chủ Bot Hub để bot dùng gói thuê bao. Mỗi hãng dùng một tài khoản.')),
+      el('div',null,text('Codex, Claude và agy đăng nhập bằng gói thuê bao. DeepSeek dùng khóa API, trả tiền theo lượng dùng. Mỗi hãng một tài khoản.')),
       rows,tools));
     $('agent-panel').hidden=false;
   }
@@ -43,14 +43,20 @@ const BotAgents = (() => {
     form={action,vendor};
     const connect=action==='connect';
     const password=el('input',{id:'agent-password',type:'password',autocomplete:'current-password',required:'true'});
+    const key=connect && vendor.key && el('input',{id:'agent-key',type:'password',autocomplete:'off',maxlength:'210',required:'true'});
     const error=el('p',{class:'error-text',role:'alert'});
     const submit=el('button',{type:'submit',class:'btn '+(connect?'primary':'danger')},connect?'Kết nối':'Gỡ tài khoản');
     const node=el('form',{class:'modal-form','aria-label':(connect?'Kết nối ':'Gỡ ')+vendor.label},
       el('strong',null,(connect?'Kết nối ':'Gỡ ')+vendor.label),
-      el('p',null,connect
+      el('p',null,vendor.key
+        ? (connect?'Khóa được kiểm tra với DeepSeek trước khi lưu trên máy chủ. Khóa đang dùng giữ nguyên nếu khóa mới bị từ chối.'
+          :'Xóa khóa khỏi máy chủ. Khóa vẫn còn hiệu lực tại DeepSeek cho tới khi bạn xóa ở đó.')
+        : connect
         ? (vendor.state==='on'?'Đăng nhập mới sẽ thay tài khoản đang dùng khi hoàn tất. ':'')+'Áp dụng cho lần chạy tiếp theo của '+vendor.used_by+'.'
         : 'Xóa đăng nhập khỏi máy chủ. '+vendor.used_by+' sẽ không gọi được hãng này cho tới khi kết nối lại.'),
-      data.managed.length>0 && el('p',null,'Listener đang quản lý phân bổ model. Khi đổi tài khoản, hãy đối chiếu lại tài khoản tại Listener trước khi chạy bot.'),
+      !vendor.key && data.managed.length>0 && el('p',null,'Listener đang quản lý phân bổ model. Khi đổi tài khoản, hãy đối chiếu lại tài khoản tại Listener trước khi chạy bot.'),
+      key && el('div',{class:'field'},el('label',{for:'agent-key'},'Khóa API DeepSeek'),key,
+        el('a',{href:'https://platform.deepseek.com/api_keys',target:'_blank',rel:'noopener noreferrer'},'Tạo khóa tại DeepSeek ↗')),
       data.password && el('div',{class:'field'},el('label',{for:'agent-password'},'Mật khẩu quản trị'),password),
       error,el('div',{class:'ai-line'},submit,button('Đóng',closeForm)));
     node.addEventListener('submit',async event=>{
@@ -58,21 +64,21 @@ const BotAgents = (() => {
       submit.disabled=true;
       error.textContent='';
       notice=null;
-      const body={vendor:vendor.id,...(data.password?{password:password.value}:{})};
+      const body={vendor:vendor.id,...(data.password?{password:password.value}:{}),...(key?{key:key.value}:{})};
       password.value='';
       const failure=await send(action,body);
       if (failure===null) return;
       submit.disabled=false;
-      if (failure) { error.textContent=failure; if (data.password) password.focus(); return; }
-      if (connect) watching='new'; // it may end before the first reading
-      else showToast('Đã gỡ '+vendor.label+'.');
+      if (failure) { error.textContent=failure; (data.password?password:key || submit).focus(); return; }
+      if (connect && !vendor.key) watching='new'; // it may end before the first reading
+      else showToast((connect?'Đã kết nối ':'Đã gỡ ')+vendor.label+'.');
       form=null;
       shownJob='';
       await load();
     });
     tools.replaceChildren(node);
     tools.hidden=false;
-    (data.password?password:submit).focus();
+    (key || (data.password?password:submit)).focus();
   }
 
   /** '' when accepted, the reason when refused, null when this page no longer shows the panel. */
@@ -99,13 +105,13 @@ const BotAgents = (() => {
       const busy=working && data.job.vendor===vendor.id;
       const actions=vendor.state==='missing' || vendor.outdated || busy ? [] : [
         button(vendor.state==='on'?'Kết nối lại':'Kết nối',()=>openForm('connect',vendor),vendor.state==='on'?'':'primary'),
-        vendor.state==='on' && button('Gỡ',()=>openForm('logout',vendor))];
+        (vendor.state==='on' || vendor.state==='invalid') && button('Gỡ',()=>openForm('logout',vendor))];
       for (const node of actions) if (node) {
         node.disabled=working;
         node.setAttribute('aria-label',node.textContent+' '+vendor.label);
       }
       return el('div',{class:'agent-row'},
-        el('div',{class:'ai-block'},el('strong',null,vendor.label),text('Dùng cho '+vendor.used_by)),
+        el('div',{class:'ai-block'},el('strong',null,vendor.label),text(vendor.used_by?'Dùng cho '+vendor.used_by:'Chưa có bot nào dùng')),
         el('span',{class:'ai-pill '+(busy?'warn':tone)},busy?'Đang kết nối':label),
         text([vendor.account,vendor.method,vendor.outdated && 'CLI bản cũ, chưa đăng nhập được từ Bot Hub'].filter(Boolean).join(' · ')),
         el('div',{class:'agent-actions'},...actions));

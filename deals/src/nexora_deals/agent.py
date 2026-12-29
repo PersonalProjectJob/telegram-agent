@@ -55,7 +55,7 @@ def _claude(folder, item, schema, prompt):
 def _agy(folder, item, schema, prompt):
     # agy does not show the schema to the model, so the prompt carries it as well.
     prompt += '\n\nReply with JSON only, matching this schema:\n' + json.dumps(schema)
-    args = ['agy', '--mode', 'plan', '--sandbox', '--disable-slash-commands', '--output-format',
+    args = ['agy', '--no-server', '--mode', 'plan', '--sandbox', '--disable-slash-commands', '--output-format',
             'json', '--json-schema', json.dumps(schema)]
     if item.get('model'):
         args += ['--model', item['model']]

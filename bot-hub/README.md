@@ -82,19 +82,20 @@ Trang **AI & Provider** có mục **Tài khoản Agent** để đăng nhập Cod
 bash bot-hub/scripts/install-agents.sh
 ```
 
-CLI nằm trong `~/.local/share/bot-agents/bin`. `bot-hub.service` và `nexora-deals.service` đã đặt thư mục này đầu `PATH`. Community vẫn dùng `agy` tìm thấy theo `PATH` của user hoặc `NEXORA_AGY_CLI`. Khi đăng nhập lại agy từ Hub, hãy kiểm tra Community đọc được đăng nhập mới.
+CLI nằm trong `~/.local/share/bot-agents/bin`. `bot-hub.service` và `nexora-deals.service` đã đặt thư mục này đầu `PATH`. Các unit của Community trỏ `NEXORA_AGY_CLI` tới cùng `agy` này. Bot cần agy 1.6 trở lên vì dùng `--no-server`.
 
 1. Bấm **Kết nối**, nhập mật khẩu quản trị nếu Hub có `password_file`.
 2. Mở trang đăng nhập. Codex hiện mã để nhập trên trang của hãng. Claude và agy trả một mã để dán lại vào Hub. Phiên hết hạn sau 15 phút.
 3. **Gỡ** xóa đăng nhập của CLI khỏi máy chủ. Bot dùng hãng đó sẽ lỗi cho tới khi kết nối lại.
 
+- **DeepSeek** dùng khóa API. Hub gọi `GET https://api.deepseek.com/user/balance` để kiểm tra khóa và đọc số dư, sau đó mới lưu vào `~/.config/bot-agents/deepseek.json` (quyền `0600`). Chưa bot nào đọc khóa này.
 - Mỗi hãng có một tài khoản, là tài khoản mặc định mà bot đang dùng. Đăng nhập mới thay tài khoản cũ khi hoàn tất. Hủy hoặc lỗi thì giữ tài khoản cũ. `codex login` xóa đăng nhập cũ ngay khi bắt đầu, nên Hub chạy lệnh này trong thư mục tạm bên trong `CODEX_HOME` rồi mới thay `auth.json`.
 - agy cần bản có lệnh `login` (đã thử 1.6.4). Với bản cũ như 1.5.9, Hub chỉ hiện trạng thái và ẩn các nút.
 - Link, mã và mật khẩu không được ghi vào nhật ký. Email hiển thị ở dạng che. Chỉ link tới đúng trang đăng nhập của hãng mới được hiện.
 - Khi Hub chạy bằng systemd, mỗi lệnh CLI là một user unit tạm (`systemd-run --user`), để có cùng môi trường với bot và không bị `MemoryDenyWriteExecute` của `bot-hub.service` chặn. Các biến khóa API bị loại.
 - Nếu Listener quản lý phân bổ model (`ai.managed`), đổi tài khoản tại đây không cập nhật `bindings` của Listener. Dừng bot và đối chiếu lại như bước 2 bên dưới.
 
-API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor`, `password`. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`.
+API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor`, `password`, riêng DeepSeek thêm `key` khi kết nối. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`, khóa DeepSeek là chuỗi `sk-` bất kỳ kết thúc bằng `demo`.
 
 ## Bot AI v1 · Listener Admin 2.1.1
 

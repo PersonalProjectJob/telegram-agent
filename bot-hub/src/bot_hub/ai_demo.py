@@ -108,10 +108,12 @@ else:
 
 
 def agent_accounts():
-    """Sign-in with stand-ins: Codex completes by itself after 8 seconds, the others accept the code `demo`."""
+    """Sign-in with stand-ins: Codex completes by itself after 8 seconds, the others accept the code `demo`.
+
+    DeepSeek takes any key that ends in `demo`."""
     from dataclasses import replace
     import sys
-    from .agent_accounts import VENDORS, AgentAccounts, Launcher
+    from .agent_accounts import VENDORS, AgentAccounts, KeyStore, Launcher
     folder = tempfile.TemporaryDirectory(prefix="hub-agents-")
     (Path(folder.name)/"claude").touch()
 
@@ -126,8 +128,13 @@ def agent_accounts():
         def find(self, vendor):
             return list(vendor.command)
 
-    return AgentAccounts(tuple(replace(v, hosts=("example.com",), command=(
-        sys.executable, "-I", "-c", _CLI, v.id, folder.name)) for v in VENDORS), Demo())
+    def balance(key):
+        return (200, dict(is_available=True, balance_infos=[dict(currency="USD", total_balance="12.50")])) if key.endswith(
+            "demo") else (401, None)
+
+    return AgentAccounts(tuple(v if v.key else replace(v, hosts=("example.com",), command=(
+        sys.executable, "-I", "-c", _CLI, v.id, folder.name)) for v in VENDORS), Demo(),
+        KeyStore(Path(folder.name)/"deepseek.json", balance))
 
 
 def main():

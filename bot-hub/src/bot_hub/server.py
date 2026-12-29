@@ -221,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
     def _agents(self, operation: str, payload: object) -> None:
         """Sign the Agent CLIs in and out. Links, codes and passwords must not reach the audit log."""
         agents = self.server.agents
-        fields = {"connect": {"vendor", "password"}, "logout": {"vendor", "password"},
+        fields = {"connect": {"vendor", "password", "key"}, "logout": {"vendor", "password"},
                   "answer": {"job", "text"}, "cancel": {"job"}}.get(operation)
         if fields is None:
             return self._error(404, "Không tìm thấy.")
@@ -245,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if operation == "connect":
                 agents.connect(payload.get("vendor"), lambda vendor, phase: self._audit(
-                    "agent:login", vendor, phase == "done", {"done": "Đã đăng nhập", "cancelled": "Đã hủy"}.get(phase, "Không thành công")))
+                    "agent:login", vendor, phase == "done", {"done": "Đã đăng nhập", "cancelled": "Đã hủy"}.get(phase, "Không thành công")), payload.get("key"))
             elif operation == "logout":
                 agents.logout(payload.get("vendor"))
             elif operation == "answer":

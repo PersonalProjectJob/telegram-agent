@@ -139,7 +139,7 @@ def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
 def _invoke(prompt, stop, model, attempt):
     cmd = [
         CLI, "-p", prompt, "--model", model, "--mode", "plan", "--sandbox",
-        "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "70s",
+        "--no-server", "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "70s",
     ]
     if stop.is_set():
         raise RuntimeError("guard_stop")

@@ -6,6 +6,7 @@ they reach no file, log or audit entry. The Hub never reads a credential. It onl
 from __future__ import annotations
 
 import codecs
+import http.client
 import json
 import os
 import re
@@ -53,6 +54,7 @@ class Vendor:
     logout: tuple[str, ...]
     hosts: tuple[str, ...]  # the only sites a link may lead to
     device: bool = False  # the site asks for a code, instead of showing one to paste here
+    key: bool = False  # an API key and no CLI, see KeyStore
 
 
 VENDORS = (
@@ -63,6 +65,7 @@ VENDORS = (
            ("auth", "logout"), ("claude.ai", "claude.com")),
     Vendor("agy", "Antigravity (agy)", "Community · Deals", ("agy",), ("login", "--no-browser"), ("login", "--status"),
            ("logout",), ("accounts.google.com",)),
+    Vendor("deepseek", "DeepSeek", "", (), (), (), (), (), key=True),
 )
 
 
@@ -94,6 +97,65 @@ def read_status(vendor: str, code: int, output: str) -> dict:
         if state == "on" and vendor == "codex":
             method = "Gói thuê bao" if "using chatgpt" in low else "Khóa API hoặc cách khác"
     return dict(state=state, method=method, account=masked(text) if state == "on" else None)
+
+
+def deepseek_balance(key: str) -> tuple[int, object]:
+    """Tells whether the key works and starts no model. The key goes to this one address, a redirect is not followed."""
+    connection = http.client.HTTPSConnection("api.deepseek.com", timeout=8)
+    try:
+        connection.request("GET", "/user/balance", headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read(OUTPUT)) if response.status == 200 else None
+    finally:
+        connection.close()
+
+
+class KeyStore:
+    """The DeepSeek key of the bots, in the format agentfleet_common.ai_transport.read_key takes."""
+
+    SCOPE = "deepseek|https://api.deepseek.com"
+
+    def __init__(self, path: Path | None = None, ask=deepseek_balance) -> None:
+        self.path, self.ask = path or Path.home() / ".config/bot-agents/deepseek.json", ask
+
+    def look(self, key: str) -> dict:
+        try:
+            code, data = self.ask(key)
+            if code == 200:
+                rows = data["balance_infos"]
+                row = next((row for row in rows if float(row["total_balance"]) > 0), rows[0])
+                method = f"Khóa API · Số dư {float(row['total_balance']):.2f} {str(row['currency'])[:3]}"
+                return dict(state="on", method=method + ("" if data["is_available"] else " · Cần nạp thêm"), account=None)
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, IndexError, RecursionError):
+            code = 0
+        return dict(state="invalid" if code == 401 else "unknown", method="", account=None)
+
+    def status(self) -> dict:
+        try:
+            key = json.loads(self.path.read_text("ascii"))["key"]
+        except FileNotFoundError:
+            return dict(state="off", method="", account=None)
+        except (OSError, ValueError, KeyError, TypeError):
+            return dict(state="unknown", method="", account=None)
+        return self.look(key)
+
+    def save(self, key: object) -> None:
+        key = key.strip() if isinstance(key, str) else ""
+        if not re.fullmatch(r"sk-[A-Za-z0-9_-]{16,200}", key):
+            raise AccountError(400, "Khóa DeepSeek không đúng dạng, phải bắt đầu bằng sk-.")
+        state = self.look(key)["state"]
+        if state != "on":  # the key in use stays
+            raise AccountError(400 if state == "invalid" else 503, "DeepSeek không nhận khóa này." if state == "invalid"
+                               else "Chưa kiểm tra được khóa với DeepSeek. Hãy thử lại sau.")
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".deepseek-")  # created 0600
+        try:
+            with os.fdopen(handle, "w", encoding="ascii") as out:
+                json.dump(dict(key=key, scope=self.SCOPE), out)
+            os.replace(temp, self.path)
+        except OSError:
+            os.unlink(temp)
+            raise
 
 
 class Launcher:
@@ -281,9 +343,11 @@ class Job:
 
 
 class AgentAccounts:
-    def __init__(self, vendors: tuple[Vendor, ...] = VENDORS, launcher: Launcher | None = None) -> None:
+    def __init__(self, vendors: tuple[Vendor, ...] = VENDORS, launcher: Launcher | None = None,
+                 keys: KeyStore | None = None) -> None:
         self.vendors = {vendor.id: vendor for vendor in vendors}
         self.launcher = launcher or Launcher()
+        self.keys = keys or KeyStore()
         self.lock = threading.Lock()  # guards job and cache, never held while a CLI runs
         self.job: Job | None = None
         self.busy = False  # a start or a sign-out
@@ -293,8 +357,10 @@ class AgentAccounts:
     def check(self, vendor: Vendor) -> dict:
         with self.lock:
             version = self.versions[vendor.id]
-        command = self.launcher.find(vendor)
-        if command is None:
+        command = None if vendor.key else self.launcher.find(vendor)
+        if vendor.key:
+            found = self.keys.status()
+        elif command is None:
             found = dict(state="missing", method="", account=None)
         else:
             try:
@@ -326,14 +392,14 @@ class AgentAccounts:
         if missing:
             with ThreadPoolExecutor(len(missing)) as pool:
                 known.update(zip([vendor.id for vendor in missing], pool.map(self.check, missing)))
-        return dict(vendors=[dict(known[v.id], id=v.id, label=v.label, used_by=v.used_by) for v in self.vendors.values()],
+        return dict(vendors=[dict(known[v.id], id=v.id, label=v.label, used_by=v.used_by, key=v.key) for v in self.vendors.values()],
                     job=job.view() if job else None)
 
     def _claim(self, vendor_id: object) -> tuple[Vendor, list[str]]:
         vendor = self.vendors.get(vendor_id) if isinstance(vendor_id, str) else None
         if vendor is None:
             raise AccountError(400, "Hãng AI không hợp lệ.")
-        command = self.launcher.find(vendor)
+        command = [] if vendor.key else self.launcher.find(vendor)
         if command is None:
             raise AccountError(409, f"Máy chủ chưa cài {vendor.label}.")
         with self.lock:
@@ -344,8 +410,17 @@ class AgentAccounts:
             self.busy = True
         return vendor, command
 
-    def connect(self, vendor_id: object, done=lambda vendor, phase: None) -> None:
+    def connect(self, vendor_id: object, done=lambda vendor, phase: None, key: object = None) -> None:
         vendor, command = self._claim(vendor_id)
+        if vendor.key:
+            try:
+                self.keys.save(key)
+                self._forget(vendor)
+            except OSError:
+                raise AccountError(503, "Máy chủ chưa lưu được khóa.") from None
+            finally:
+                self.busy = False
+            return done(vendor.id, "done")
 
         def check(vendor):
             self._forget(vendor)
@@ -364,7 +439,10 @@ class AgentAccounts:
         vendor, command = self._claim(vendor_id)
         try:
             self.job = None  # its last message no longer holds
-            self.launcher.run([*command, *vendor.logout])
+            if vendor.key:
+                self.keys.path.unlink(missing_ok=True)
+            else:
+                self.launcher.run([*command, *vendor.logout])
             self._forget(vendor)
             if self.check(vendor)["state"] != "off":
                 raise AccountError(503, f"Chưa xác nhận được đã gỡ {vendor.label}. Hãy bấm Kiểm tra lại.")

@@ -17,7 +17,7 @@ DEFAULTS = {
     "reply_cooldown_minutes": 30,
     "activity_lookback_hours": 24,
     "feed_pages": 4,
-    "agy_model": "gemini-3.8-flash-medium",
+    "agy_model": "gemini-4-hydrogen-medium",
     "priority_dnas": ["Hương", "Bảo", "Anh Ba"],
     "comment_disabled_posts": {
         "7accba8f-23e2-43ff-aa20-19c766f5db10": "Cần mua số lượng lớn iPad, iMac, máy tính và iPhone cũ",

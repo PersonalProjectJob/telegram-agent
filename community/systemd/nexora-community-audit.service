@@ -6,6 +6,9 @@ RequiresMountsFor=/data
 Type=oneshot
 WorkingDirectory=/data/repos/nexora-bot-hub/community
 Environment=PYTHONPATH=/data/repos/nexora-bot-hub/community/src
+# From bot-hub/scripts/install-agents.sh, the same program and login as Bot Hub.
+Environment=NEXORA_AGY_CLI=%h/.local/share/bot-agents/bin/agy
+Environment=AGY_CLI_DISABLE_AUTO_UPDATE=true
 Environment=NEXORA_COMMUNITY_DRAFT_DIR=/data/repos/nexora-bot-hub/data/community-draft
 Environment=NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
 Environment=NEXORA_COMMUNITY_ACTIVITY_DIR=/data/repos/nexora-bot-hub/data/bot-activity
