@@ -110,7 +110,7 @@ Cũng ở trang **AI & Provider**: mỗi tác vụ chọn một model chính và
 - Tác vụ Community chưa có trong `models.json` vẫn dùng `agy_model` của `runtime-config.json`.
 - **Chạy thử** gọi lệnh `try-model` của bot trong môi trường systemd của bot, gửi một câu hỏi ngắn tới từng model đang chọn, kể cả khi chưa lưu. Lần thử tính vào hạn mức hoặc số dư.
 - **Quay về lần lưu trước** dùng lựa chọn cũ trong `model-previous.json`, cạnh nhật ký kiểm soát.
-- Danh sách model đọc từ CLI hoặc API của hãng. Có thể nhập tên model khác bằng tay.
+- Danh sách model đọc từ CLI hoặc API của hãng. Bảng chọn gồm mọi hãng đã kết nối, giống Listener. Gõ ID vào ô tìm để dùng model ngoài danh sách.
 - Khi `ai.managed` bật cho dịch vụ, Listener phân bổ model và mục này không ghi đè.
 
 API: `GET /api/models` (`?fresh=1` để đọc lại danh sách), `POST /api/models/save`, `/trial`, `/restore`.
