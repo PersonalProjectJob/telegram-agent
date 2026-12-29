@@ -53,7 +53,7 @@ const BotAI = (() => {
     scope=data.scope_id;
     return changed;
   }
-  const managedLink = () => el('a',{href:'#admin=ai'},'Chỉ đọc · Đổi model trong AI & Provider');
+  const managedLink = () => el('a',{href:'#admin=ai'},'Đổi model trong AI & Provider');
   function href(query,admin='costs') {
     const params=new URLSearchParams({admin});
     for (const [key,value] of Object.entries(state)) {
@@ -348,6 +348,8 @@ const BotAI = (() => {
     const query={};
     for (const [key,value] of new URLSearchParams(location.hash.slice(1))) if (key.startsWith('ai_')) query[key.slice(3)]=value;
     const costs=tab==='costs';
+    // Without a Listener the models are chosen in BotModels above.
+    if (tab==='ai' && !overview.ai_enabled) return host.replaceChildren();
     host.replaceChildren(text('Đang tải…'));
     try {
       const data=await apiJson('/api/ai/'+(costs?'costs?'+new URLSearchParams(query):'resources'));

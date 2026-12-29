@@ -13,7 +13,8 @@ Repository chỉ chứa **source code** và mẫu `roster.example.json` (email p
 | `NEXORA_COMMUNITY_PROD_DIR` | `/data/repos/nexora-bot-hub/data/community-prod` | `sessions/*.json`, `rotation/events.jsonl`, `browsers/`, `venv/` |
 | `NEXORA_COMMUNITY_ROSTER` | `<draft_dir>/roster.json` | Đường dẫn file roster |
 | `NEXORA_COMMUNITY_ACTIVITY_DIR` | `/data/repos/nexora-bot-hub/data/bot-activity` | Thư mục báo cáo Bot Hub (`nexora-community/`) |
-| `NEXORA_COMMUNITY_RUNTIME_CONFIG` | `<prod_dir>/runtime-config.json` | Tham số hoạt động chỉnh từ Bot Hub (cooldown, `parallel`, `agy_model`, priority DNA, bài chặn comment) |
+| `NEXORA_COMMUNITY_RUNTIME_CONFIG` | `<prod_dir>/runtime-config.json` | Tham số hoạt động chỉnh từ Bot Hub (cooldown, `parallel`, priority DNA, bài chặn comment) |
+| `NEXORA_COMMUNITY_PROD_DIR`/`models.json` | không có | Model chính và dự phòng của `draft`, `review`, `similarity`, chọn từ Bot Hub. Thiếu tác vụ nào thì tác vụ đó dùng `agy_model` |
 
 **Không bao giờ** commit `roster.json` thật, email thật, cookie hay `sessions/*.json` vào Git.
 

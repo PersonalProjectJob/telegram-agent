@@ -149,6 +149,8 @@ def _scan_events(events_path: Path, cutoff_day: str) -> tuple[dict[str, dict], d
                         continue
                     if isinstance(event.get("model"), str) and event["model"]:
                         run_rec["agent"]["model"] = event["model"][:80]
+                    if isinstance(event.get("vendor"), str) and event["vendor"]:
+                        run_rec["agent"]["vendor"] = event["vendor"][:40]
                     if status == "finished":
                         run_rec["status"] = "ok"
                         run_rec["finished_at"] = ev_time

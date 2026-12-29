@@ -502,7 +502,7 @@ class CommunityAdmin:
             if type(val) is not int or not low <= val <= high:
                 raise ValueError(f"{key} phải là số nguyên từ {low} đến {high}.")
             clean[key] = val
-        model = payload.get("agy_model", RUNTIME_DEFAULTS["agy_model"])
+        model = payload.get("agy_model", self.get_runtime_config()["config"]["agy_model"])  # chosen in AI & Provider
         if not isinstance(model, str) or not MODEL_RE.fullmatch(model.strip()):
             raise ValueError("agy_model không hợp lệ (chỉ chữ, số và . _ : / -).")
         clean["agy_model"] = model.strip()

@@ -255,7 +255,7 @@ class DealsAdmin:
                 raise ValueError("timeout_seconds phải từ 30 đến 3600.")
             if type(total_s) is not int or not 60 <= total_s <= 14400:
                 raise ValueError("total_seconds phải từ 60 đến 14400.")
-            raw_vendors = raw_agent.get("vendors", [])
+            raw_vendors = raw_agent.get("vendors", self.get_config()["agent"]["vendors"])  # chosen in AI & Provider
             if not isinstance(raw_vendors, list) or len(raw_vendors) > 6:
                 raise ValueError("vendors phải là danh sách tối đa 6 mục.")
             vendors = []
@@ -264,14 +264,15 @@ class DealsAdmin:
                 if not isinstance(item, dict) or item.get("vendor") not in ALLOWED_VENDORS:
                     raise ValueError("Vendor agent chỉ nhận codex, claude hoặc agy.")
                 v = item["vendor"]
-                if v in seen:
-                    raise ValueError(f"Vendor bị lặp: {v}")
-                seen.add(v)
                 model = item.get("model", "")
                 effort = item.get("effort", "")
                 if not isinstance(model, str) or not isinstance(effort, str):
                     raise ValueError("model và effort phải là chuỗi.")
-                vendors.append({"vendor": v, "model": model.strip()[:80], "effort": effort.strip()[:40]})
+                row = (v, model.strip()[:80], effort.strip()[:40])
+                if row in seen:
+                    raise ValueError(f"Model bị lặp: {v}")
+                seen.add(row)
+                vendors.append(dict(zip(("vendor", "model", "effort"), row)))
             _atomic_write_json(self.agent_path, {
                 "timeout_seconds": timeout_s,
                 "total_seconds": total_s,

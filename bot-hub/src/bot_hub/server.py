@@ -19,6 +19,7 @@ from .community_admin import CommunityAdmin
 from .community_logins import CommunityLogins
 from .community_activity import activity_bots
 from .content_actions import ContentActions, ContentError
+from .bot_models import BotModels
 from .config import Config, ConfigError, is_loopback, parse_bind
 from .deals_admin import DealsAdmin
 from .hub import Hub
@@ -29,6 +30,7 @@ STATIC = Path(__file__).parent / "static"
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/agents.js": ("agents.js", "text/javascript; charset=utf-8"),
+    "/static/models.js": ("models.js", "text/javascript; charset=utf-8"),
     "/static/logins.js": ("logins.js", "text/javascript; charset=utf-8"),
     "/static/ai.js": ("ai.js", "text/javascript; charset=utf-8"),
     "/static/ai.css": ("ai.css", "text/css; charset=utf-8"),
@@ -103,6 +105,17 @@ class HubServer(ThreadingHTTPServer):
                 self.logins = community_logins(self.community_admin)
             else:
                 self.logins = CommunityLogins(self.community_admin, mgmt.community.audit_service)
+        self.models: BotModels | None = None
+        if self.agents and mgmt.audit_log_path:
+            runtime = self.community_admin and mgmt.community.runtime_config_path
+            timer = next((bot.unit for bot in config.bots if mgmt.deals and bot.id == mgmt.deals.bot_id), "")
+            self.models = BotModels(
+                self.agents, mgmt.audit_log_path.with_name("model-previous.json"),
+                self.deals_admin.agent_path if self.deals_admin else None,
+                runtime.with_name("models.json") if runtime else None,
+                lambda: self.community_admin.get_runtime_config()["config"]["agy_model"],
+                {"deals": timer.replace(".timer", ".service"), "community": mgmt.community.audit_service if mgmt.community else ""},
+                managed=self.ai.managed)
         self.sessions = auth.Sessions()
         self.limit = auth.RateLimit()
         self.hashing = threading.Lock()  # one scrypt at a time
@@ -122,6 +135,8 @@ class HubServer(ThreadingHTTPServer):
             self.agents.close()
         if self.logins:
             self.logins.close()
+        if self.models:
+            self.models.close()
         self.content_actions.close()
 
     def process_request(self, request, client_address) -> None:
@@ -307,6 +322,30 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("agent:" + operation, target, True, "Bắt đầu đăng nhập" if operation == "connect" else "Đã gỡ đăng nhập")
         return self._json(200, {"ok": True})
 
+    def _models(self, operation: str, payload: object) -> None:
+        """Choose, restore or try the models of a task."""
+        models = self.server.models
+        fields = {"save": {"task", "refs"}, "trial": {"task", "refs"}, "restore": {"task"}}.get(operation)
+        if models is None or fields is None:
+            return self._error(404, "Không tìm thấy.")
+        if not isinstance(payload, dict) or payload.keys() != fields:
+            return self._error(400, "Dữ liệu không hợp lệ.")
+        task = payload["task"] if isinstance(payload["task"], str) else ""
+        action, target = "model:" + operation, task[:40] or "model"
+        try:
+            if operation == "trial":
+                models.trial(task, payload["refs"], lambda ok, message: self._audit(action, target, ok, message))
+            else:
+                refs = models.save(task, payload["refs"]) if operation == "save" else models.restore(task)
+                self._audit(action, target, True, " → ".join(" ".join(filter(None, ref.values())) for ref in refs) or "Không dùng model")
+        except AccountError as error:
+            self._audit(action, target, False, str(error))
+            return self._error(error.status, str(error))
+        except (OSError, ValueError):
+            self._audit(action, target, False, "Lỗi đọc hoặc ghi dữ liệu")
+            return self._error(503, "Máy chủ chưa xử lý được. Hãy thử lại.")
+        return self._json(200, {"ok": True})
+
     def _get(self) -> None:
         if not self._host_ok():
             return self._error(421, "Host không được phép.")
@@ -335,6 +374,12 @@ class Handler(BaseHTTPRequestHandler):
             view = self.server.agents.view(fresh=url.query == "fresh=1")
             return self._json(200, dict(view, password=self.server.password is not None,
                                         managed=sorted(self.server.ai.managed)))
+        if url.path == "/api/models":
+            if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+                return self._error(403, "Origin không được phép.")
+            if self.server.models is None:
+                return self._error(404, "Quản trị chưa được bật.")
+            return self._json(200, self.server.models.view(fresh=url.query == "fresh=1"))
         hub = self.server.hub
         today = hub.today()
         params = parse_qs(url.query)
@@ -583,6 +628,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._logins(path.removeprefix("/api/community/login/"), payload)
         if method == "POST" and path.startswith("/api/agents/"):
             return self._agents(path.removeprefix("/api/agents/"), payload)
+        if method == "POST" and path.startswith("/api/models/"):
+            return self._models(path.removeprefix("/api/models/"), payload)
         if method == "POST" and path in ("/api/ai/assignments","/api/ai/rollback","/api/ai/refresh"):
             if not isinstance(payload,dict):
                 return self._error(400,ERRORS[400])

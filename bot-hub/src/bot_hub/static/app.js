@@ -632,17 +632,6 @@ async function loadDealsConfigTab() {
       }),
       el('span', { class: 'hint' }, `${spec.meaning} (mặc định: ${spec.default}, ${spec.min}–${spec.max})`)));
 
-    const vendorMap = new Map(cfg.agent.vendors.map((v) => [v.vendor, v]));
-    const vendorRows = cfg.allowed_vendors.map((v) => {
-      const cur = vendorMap.get(v);
-      return el('div', { class: 'vendor-row', 'data-vendor-row': v },
-        el('label', { class: 'check-item' },
-          el('input', { type: 'checkbox', name: `vendor_on_${v}`, checked: cur ? 'true' : null }),
-          v),
-        el('input', { type: 'text', name: `vendor_model_${v}`, placeholder: 'model (tuỳ chọn)', value: cur?.model || '', maxlength: '80' }),
-        el('input', { type: 'text', name: `vendor_effort_${v}`, placeholder: 'effort (tuỳ chọn)', value: cur?.effort || '', maxlength: '40' }));
-    });
-
     const resetBtn = el('button', { type: 'button', class: 'btn' }, 'Khôi phục mặc định');
     resetBtn.addEventListener('click', () => {
       askConfirm('Khôi phục mặc định', 'Xoá policy-override.json và quay về ngưỡng mặc định trong policy.md?', 'Khôi phục', false, async () => {
@@ -671,7 +660,7 @@ async function loadDealsConfigTab() {
           el('div', { class: 'field' },
             el('label', { for: 'ag-total' }, 'total_seconds (60–14400)'),
             el('input', { id: 'ag-total', name: 'ag_total', type: 'number', min: '60', max: '14400', value: String(cfg.agent.total_seconds) }))),
-        el('div', { class: 'persona-list' }, vendorRows)),
+        BotAI.managedLink()),
       el('div', { class: 'dialog-actions' },
         resetBtn,
         el('button', { type: 'submit', class: 'btn primary' }, 'Lưu cấu hình')),
@@ -693,20 +682,9 @@ async function loadDealsConfigTab() {
           VN: [...form.querySelectorAll('input[name="src_VN"]:checked')].map((n) => n.value),
         },
       };
-      const vendors = [];
-      for (const v of cfg.allowed_vendors) {
-        if (form.elements[`vendor_on_${v}`].checked) {
-          vendors.push({
-            vendor: v,
-            model: form.elements[`vendor_model_${v}`].value.trim(),
-            effort: form.elements[`vendor_effort_${v}`].value.trim(),
-          });
-        }
-      }
       const agent = {
         timeout_seconds: Number(form.elements.ag_timeout.value),
         total_seconds: Number(form.elements.ag_total.value),
-        vendors,
       };
       try {
         await apiJson('/api/deals/config', { method: 'PUT', body: JSON.stringify({ policy, crawl, agent: cfg.managed ? undefined : agent }) });
@@ -718,8 +696,7 @@ async function loadDealsConfigTab() {
       }
     });
     if (cfg.managed) {
-      for (const input of form.querySelectorAll('.vendor-row input, [name^="ag_"]')) input.disabled = true;
-      form.querySelector('.persona-list').prepend(BotAI.managedLink());
+      for (const input of form.querySelectorAll('[name^="ag_"]')) input.disabled = true;
     }
     host.replaceChildren(form);
   } catch (error) {
@@ -1094,7 +1071,7 @@ async function loadCommunityRuntimeTab() {
     const b = rt.bounds;
     const d = rt.defaults;
     const numFields = [
-      ['parallel', 'Số luồng AGY song song (parallel)'],
+      ['parallel', 'Số luồng AI song song (parallel)'],
       ['post_cooldown_minutes', 'Cooldown cùng bài (phút)'],
       ['reply_cooldown_minutes', 'Cooldown Reply (phút)'],
       ['activity_lookback_hours', 'Cửa sổ cân bằng lượt (giờ)'],
@@ -1148,10 +1125,7 @@ async function loadCommunityRuntimeTab() {
       rt.has_override ? el('p', { class: 'muted' }, 'Đang dùng cấu hình tuỳ chỉnh (runtime-config.json).') : null,
       el('div', { class: 'form-grid' },
         ...numFields,
-        el('div', { class: 'field' },
-          el('label', { for: 'rt-agy-model' }, 'Model AGY'),
-          el('input', { id: 'rt-agy-model', name: 'agy_model', type: 'text', value: cfg.agy_model, maxlength: '80', required: 'true' }),
-          el('span', { class: 'hint' }, `Mặc định: ${d.agy_model}`))),
+        el('div', { class: 'field' }, el('span', null, 'Model AI'), BotAI.managedLink())),
       el('div', { class: 'field' },
         el('label', null, 'Priority DNA (ưu tiên trong fair_order)'),
         el('div', { class: 'check-grid' }, priorityChecks)),
@@ -1178,7 +1152,6 @@ async function loadCommunityRuntimeTab() {
         reply_cooldown_minutes: Number(rtForm.elements.reply_cooldown_minutes.value),
         activity_lookback_hours: Number(rtForm.elements.activity_lookback_hours.value),
         feed_pages: Number(rtForm.elements.feed_pages.value),
-        agy_model: rt.managed ? undefined : rtForm.elements.agy_model.value.trim(),
         priority_dnas: [...rtForm.querySelectorAll('input[name="priority_dna"]:checked')].map((n) => n.value),
         comment_disabled_posts: disabled,
       };
@@ -1192,10 +1165,7 @@ async function loadCommunityRuntimeTab() {
       }
     });
 
-    if (rt.managed) {
-      rtForm.elements.agy_model.disabled = resetRtBtn.disabled = true;
-      rtForm.elements.agy_model.after(BotAI.managedLink());
-    }
+    if (rt.managed) resetRtBtn.disabled = true;
     const rtCard = panel('Tham số hoạt động (runtime-config.json)', 'cr-form', rtForm);
 
     // 3. Community timers
@@ -1464,14 +1434,14 @@ function renderAdminView() {
     } else btn.removeAttribute('aria-current');
   }
   if (!open) $('admin-panel').replaceChildren();
-  if (state.admin !== 'ai') BotAgents.clear();
+  if (state.admin !== 'ai') { BotAgents.clear(); BotModels.clear(); }
   renderNavigation();
 }
 
 function loadAdminTab() {
   if (!overview) return;
   renderAdminView();
-  if (state.admin === 'ai') BotAgents.load();
+  if (state.admin === 'ai') { BotAgents.load(); BotModels.load(); }
   if (BotAI.tabs.includes(state.admin)) BotAI.load();
   else if (state.admin === 'health') loadAdminHealth();
   else if (state.admin === 'schedules') loadAdminSchedules();
@@ -1508,6 +1478,7 @@ function setFailed(value) {
 
 function showLogin() {
   BotAgents.clear();
+  BotModels.clear();
   PersonaLogins.close();
   BotAI.clear();
   clearTimeout(timer);
@@ -1760,7 +1731,7 @@ $('sidebar').addEventListener('click', event => {
 $('reload').addEventListener('click', async () => {
   $('reload').disabled = true;
   try {
-    if (state.admin === 'ai') BotAgents.load(true);
+    if (state.admin === 'ai') { BotAgents.load(true); BotModels.load(); }
     if (BotAI.tabs.includes(state.admin)) await BotAI.load();
     else if (state.admin === 'health') await loadAdminHealth();
     else if (state.admin === 'audit') await loadAdminAudit();

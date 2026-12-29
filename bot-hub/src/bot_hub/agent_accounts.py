@@ -59,13 +59,13 @@ class Vendor:
 
 VENDORS = (
     # `codex login` deletes the login in use before it starts, so it runs in a home of its own, see Job.
-    Vendor("codex", "Codex (ChatGPT)", "Deals", ("codex",), ("login", "--device-auth"), ("login", "status"),
+    Vendor("codex", "Codex (ChatGPT)", "Community · Deals", ("codex",), ("login", "--device-auth"), ("login", "status"),
            ("logout",), ("auth.openai.com",), device=True),
-    Vendor("claude", "Claude", "Deals", ("claude",), ("auth", "login"), ("auth", "status", "--json"),
+    Vendor("claude", "Claude", "Community · Deals", ("claude",), ("auth", "login"), ("auth", "status", "--json"),
            ("auth", "logout"), ("claude.ai", "claude.com")),
     Vendor("agy", "Antigravity (agy)", "Community · Deals", ("agy",), ("login", "--no-browser"), ("login", "--status"),
            ("logout",), ("accounts.google.com",)),
-    Vendor("deepseek", "DeepSeek", "", (), (), (), (), (), key=True),
+    Vendor("deepseek", "DeepSeek", "Community", (), (), (), (), (), key=True),
 )
 
 

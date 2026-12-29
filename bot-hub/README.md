@@ -20,10 +20,10 @@ Trang quản trị **tập trung** cho các bot trên máy chủ (Nexora Deals, 
    - Xem 50/100/200 dòng log gần nhất của service tương ứng (cả timer lẫn service).
 4. **Quản trị Nexora Deals**:
    - Tab **File xuất**: danh sách batch `Nexora_*.json`, số dòng chờ import/đã import, tải trực tiếp JSON và CSV (`Content-Disposition: attachment`, chặn path traversal và symlink).
-   - Tab **Cấu hình Crawl**: bật/tắt thị trường Mỹ (`US`) & Việt Nam (`VN`), chọn nguồn crawl (kể cả Tier 3), chỉnh ngưỡng `policy` (ghi `policy-override.json`, có nút khôi phục mặc định) và cấu hình `agent.json` (Codex/Claude/agy, timeout).
+   - Tab **Cấu hình Crawl**: bật/tắt thị trường Mỹ (`US`) & Việt Nam (`VN`), chọn nguồn crawl (kể cả Tier 3), chỉnh ngưỡng `policy` (ghi `policy-override.json`, có nút khôi phục mặc định) và thời gian chờ trong `agent.json` (model chọn ở **AI & Provider**).
 5. **Quản trị Nexora Community (AI Personas & Cài đặt hoạt động)**:
    - Tab **Personas**: thống kê Tổng / Business / Personal / Session sẵn sàng, **Thêm / Sửa / Xoá** persona trong `roster.json` (tự backup vào `.roster-backups/` giữ tối đa 20 bản, kiểm tra trùng `dna`/`email`, không cho xoá persona cuối cùng), nút **Đồng bộ báo cáo** để quét lại `events.jsonl`, và chỉnh cấu hình chung (`mode`, `model`, `publication_enabled`, `cases`).
-   - Tab **Cài đặt hoạt động**: chỉnh `runtime-config.json` (`parallel`, cooldown bài/reply, lookback, `feed_pages`, `agy_model`, `priority_dnas`, danh sách UUID bài chặn comment), chạy kiểm tra an toàn qua unit systemd riêng (**Dry-run**, **Audit session**, **Draft AGY**) kèm xem log tại chỗ, và chỉnh lịch chạy `nexora-community-live.timer` / `nexora-community-draft.timer`.
+   - Tab **Cài đặt hoạt động**: chỉnh `runtime-config.json` (`parallel`, cooldown bài/reply, lookback, `feed_pages`, `priority_dnas`, danh sách UUID bài chặn comment), chạy kiểm tra an toàn qua unit systemd riêng (**Dry-run**, **Audit session**, **Draft AGY**) kèm xem log tại chỗ, và chỉnh lịch chạy `nexora-community-live.timer` / `nexora-community-draft.timer`.
 6. **Chỉnh lịch chạy (Schedule Editor)**:
    - Sửa `OnCalendar` + `Persistent` cho các timer scope `user` trong allowlist (`nexora-deals.timer`, `nexora-community-live.timer`, `nexora-community-draft.timer`) qua drop-in `90-bothub-schedule.conf`.
    - Kiểm tra trước 3 lần chạy kế tiếp bằng `systemd-analyze calendar --iterations=3`; lưu lịch **không bao giờ tự bật** một timer đang tắt.
@@ -53,7 +53,7 @@ Sao chép `config.example.json` sang `/data/repos/nexora-bot-hub/config/config.j
 ## API chính
 
 - Đọc: `GET /api/overview`, `GET /api/bots/<id>`, `GET /api/bots/<id>/logs?lines=100`, `GET /api/deals/config`, `GET /api/deals/batches`, `GET /api/deals/batches/<filename>`, `GET /api/community/roster`, `GET /api/community/runtime`, `GET /api/community/actions/logs?kind=dryrun|audit|draft&lines=80`, `GET /api/schedules`, `GET /api/admin/health`, `GET /api/admin/audit?limit=100`.
-- Ghi (yêu cầu đăng nhập + kiểm tra `Host` & `Origin` khớp): `POST /api/bots/<id>/control`, `PUT /api/deals/config`, `POST /api/deals/config/reset`, `POST /api/community/personas`, `PUT /api/community/personas/<dna>`, `DELETE /api/community/personas/<dna>`, `PUT /api/community/settings`, `PUT /api/community/runtime`, `POST /api/community/runtime/reset`, `POST /api/community/actions`, `POST /api/community/sync-activity`, `POST /api/schedules/preview`, `PUT /api/schedules/<unit>`, `POST /api/schedules/<unit>/reset`, `POST /api/schedules/<unit>/toggle`, `POST /api/admin/password`, `POST /api/admin/emergency-pause`.
+- Ghi (yêu cầu đăng nhập + kiểm tra `Host` & `Origin` khớp): `POST /api/bots/<id>/control`, `PUT /api/deals/config`, `POST /api/deals/config/reset`, `POST /api/community/personas`, `PUT /api/community/personas/<dna>`, `DELETE /api/community/personas/<dna>`, `PUT /api/community/settings`, `PUT /api/community/runtime`, `POST /api/community/runtime/reset`, `POST /api/community/actions`, `POST /api/community/sync-activity`, `POST /api/schedules/preview`, `PUT /api/schedules/<unit>`, `POST /api/schedules/<unit>/reset`, `POST /api/schedules/<unit>/toggle`, `POST /api/models/{save,trial,restore}`, `POST /api/admin/password`, `POST /api/admin/emergency-pause`.
 
 ## Chạy & dịch vụ systemd
 
@@ -88,7 +88,7 @@ CLI nằm trong `~/.local/share/bot-agents/bin`. `bot-hub.service` và `nexora-d
 2. Mở trang đăng nhập. Codex hiện mã để nhập trên trang của hãng. Claude và agy trả một mã để dán lại vào Hub. Phiên hết hạn sau 15 phút.
 3. **Gỡ** xóa đăng nhập của CLI khỏi máy chủ. Bot dùng hãng đó sẽ lỗi cho tới khi kết nối lại.
 
-- **DeepSeek** dùng khóa API. Hub gọi `GET https://api.deepseek.com/user/balance` để kiểm tra khóa và đọc số dư, sau đó mới lưu vào `~/.config/bot-agents/deepseek.json` (quyền `0600`). Chưa bot nào đọc khóa này.
+- **DeepSeek** dùng khóa API. Hub gọi `GET https://api.deepseek.com/user/balance` để kiểm tra khóa và đọc số dư, sau đó mới lưu vào `~/.config/bot-agents/deepseek.json` (quyền `0600`). Community đọc khóa này khi có tác vụ chọn DeepSeek.
 - Mỗi hãng có một tài khoản, là tài khoản mặc định mà bot đang dùng. Đăng nhập mới thay tài khoản cũ khi hoàn tất. Hủy hoặc lỗi thì giữ tài khoản cũ. `codex login` xóa đăng nhập cũ ngay khi bắt đầu, nên Hub chạy lệnh này trong thư mục tạm bên trong `CODEX_HOME` rồi mới thay `auth.json`.
 - agy cần bản có lệnh `login` (đã thử 1.6.4). Với bản cũ như 1.5.9, Hub chỉ hiện trạng thái và ẩn các nút.
 - Link, mã và mật khẩu không được ghi vào nhật ký. Email hiển thị ở dạng che. Chỉ link tới đúng trang đăng nhập của hãng mới được hiện.
@@ -96,6 +96,24 @@ CLI nằm trong `~/.local/share/bot-agents/bin`. `bot-hub.service` và `nexora-d
 - Nếu Listener quản lý phân bổ model (`ai.managed`), đổi tài khoản tại đây không cập nhật `bindings` của Listener. Dừng bot và đối chiếu lại như bước 2 bên dưới.
 
 API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor`, `password`, riêng DeepSeek thêm `key` khi kết nối. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`, khóa DeepSeek là chuỗi `sk-` bất kỳ kết thúc bằng `demo`.
+
+## Model cho BOT
+
+Cũng ở trang **AI & Provider**: mỗi tác vụ chọn một model chính và tối đa một dự phòng (hãng, model, mức suy luận). Thay đổi áp dụng từ lần chạy tiếp theo.
+
+| Tác vụ | Hãng | Nơi lưu |
+|---|---|---|
+| `deals.research` | Codex, Claude, agy | `vendors` trong `agent.json` của Deals |
+| `community.draft`, `community.review`, `community.similarity` | Codex, Claude, agy, DeepSeek | `models.json` cạnh `runtime-config.json` |
+
+- Deals không có DeepSeek vì tác vụ này cần tìm web.
+- Tác vụ Community chưa có trong `models.json` vẫn dùng `agy_model` của `runtime-config.json`.
+- **Chạy thử** gọi lệnh `try-model` của bot trong môi trường systemd của bot, gửi một câu hỏi ngắn tới từng model đang chọn, kể cả khi chưa lưu. Lần thử tính vào hạn mức hoặc số dư.
+- **Quay về lần lưu trước** dùng lựa chọn cũ trong `model-previous.json`, cạnh nhật ký kiểm soát.
+- Danh sách model đọc từ CLI hoặc API của hãng. Có thể nhập tên model khác bằng tay.
+- Khi `ai.managed` bật cho dịch vụ, Listener phân bổ model và mục này không ghi đè.
+
+API: `GET /api/models` (`?fresh=1` để đọc lại danh sách), `POST /api/models/save`, `/trial`, `/restore`.
 
 ## Đăng nhập Nexora cho persona
 

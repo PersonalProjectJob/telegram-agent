@@ -27,6 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     draft_agy = sub.add_parser("draft-agy", help="Run AGY CLI draft batch")
     draft_agy.add_argument("args", nargs=argparse.REMAINDER)
 
+    sub.add_parser("try-model", help="Ask the model on stdin one question, for Bot Hub")
     sub.add_parser("draft-ollama", help="Run local Ollama draft batch")
     sub.add_parser("prepare", help="Run pilot queue preparation")
 
@@ -60,6 +61,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import agy
 
         return agy.main(opts.args)
+    if opts.command == "try-model":
+        from . import agy
+
+        return agy.try_model()
     if opts.command == "draft-ollama":
         from . import draft_ollama
 

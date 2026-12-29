@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import crawl, daily, export, offers, telegram
+from .agent import Agent, AgentUnavailable
 from .browser import Browser
 from .crawl import SOURCES, in_market
 from .markets import MARKETS, today
@@ -186,6 +187,20 @@ def do_notify(args):
     return 0 if sent else 1
 
 
+def do_try(args):
+    """Bot Hub's trial: the choice on stdin, a harmless question, the same path as a real call."""
+    agent = Agent([json.load(sys.stdin)], timeout=90, total=90, log=_log)
+    try:
+        agent.ask('Reply with exactly this JSON object and nothing else: {"items": ["ok"]}',
+                  {'type': 'object', 'properties': {'items': {'type': 'array', 'items': {'type': 'string'}}},
+                   'required': ['items'], 'additionalProperties': False})
+        reason = ''
+    except AgentUnavailable as error:
+        reason = str(error)[:200]
+    print(json.dumps({'ok': not reason, 'reason': reason}))
+    return 1 if reason else 0
+
+
 def do_link(args):
     try:
         print('Linked to', telegram.link())
@@ -257,6 +272,8 @@ def main(argv=None):
     for command, action in ((two, do_check), (again, do_refresh)):
         command.add_argument('--min-days', type=int, help='minimum days before expiry')
         command.set_defaults(run=action)
+    trial = commands.add_parser('try-model', help='ask the model on stdin one question, for Bot Hub')
+    trial.set_defaults(run=do_try)
     three = commands.add_parser('mark-imported', help='record a batch Admin confirmed')
     three.add_argument('file', type=Path)
     three.add_argument('--batch-id', required=True)

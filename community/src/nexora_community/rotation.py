@@ -1236,7 +1236,8 @@ def run(args):
     finally:
         statuses = {a["display_name"]: state["entries"][a["dna"]]["status"] for a in accounts}
         status = "finished" if cycle_complete(state) else "cycle_incomplete"
-        report(slot, None, status, model=next(iter(agy.OBSERVED)) if len(agy.OBSERVED) == 1 else None, reason=", ".join(f"{a}: {s}" for a, s in statuses.items()))
+        report(slot, None, status, model=", ".join(sorted(agy.OBSERVED)) or None,
+               vendor=" · ".join(sorted(agy.USED)) or None, reason=", ".join(f"{a}: {s}" for a, s in statuses.items()))
         try:
             activity.sync_activity(days=2)
         except Exception as sync_error:
