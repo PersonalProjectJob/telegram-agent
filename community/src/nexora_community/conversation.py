@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import string
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
@@ -35,6 +36,26 @@ def uuid_text(value) -> str | None:
         return str(UUID(value))
     except (TypeError, ValueError, AttributeError):
         return None
+
+
+DIGITS = string.digits + string.ascii_uppercase + string.ascii_lowercase
+
+
+def post_path(post_id: str) -> str:
+    """Nexora's page of a post: its UUID as 22 digits in base 62. The API still takes the UUID."""
+    number, short = UUID(post_id).int, ""
+    for _ in range(22):
+        number, digit = divmod(number, 62)
+        short = DIGITS[digit] + short
+    return "/p/" + short
+
+
+def linked_post(href) -> str | None:
+    short = re.fullmatch(r"/p/([0-9A-Za-z]{22})", href or "")
+    number = 0
+    for digit in short[1] if short else "":
+        number = number * 62 + DIGITS.index(digit)
+    return str(UUID(int=number)) if short and number < 1 << 128 else None
 
 
 def notification_target(item: dict) -> dict | None:
@@ -71,7 +92,7 @@ def notifications(page, account: dict, verify_feed) -> list[dict]:
             page.goto(prod.ORIGIN + prod.account_route(account), wait_until="domcontentloaded", timeout=15000)
             verify_feed(page, account)
             if not observed:
-                page.get_by_role("button", name="Notifications", exact=True).click(timeout=5000)
+                page.get_by_role("button", name=re.compile(r"^Notifications\b")).first.click(timeout=5000)
         data = received.value.json()
         return data["items"]
     finally:
@@ -86,7 +107,7 @@ def comment_node(article, comment_id: str):
 
 def comment_text(node) -> str:
     return node.locator("p").nth(1).evaluate(
-        "(p) => [...p.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim()"
+        "(p) => [...p.childNodes].filter(n => n.nodeName !== 'BUTTON').map(n => n.textContent).join('').trim()"
     )
 
 
@@ -98,7 +119,7 @@ def open_thread(page, account: dict, target: dict):
     post_id, comment_id, thread_id = (target[key] for key in ("post_id", "comment_id", "thread_id"))
     if any(uuid_text(value) != value for value in (post_id, comment_id, thread_id)):
         raise ValueError("invalid_reply_target")
-    path = f"{prod.account_route(account)}/posts/{post_id}"
+    path = post_path(post_id)
     url = prod.ORIGIN + path + "?" + urlencode({"comment": comment_id, "thread": thread_id})
     api_path = f"{API_BASE}/comments/{thread_id}/replies"
     with page.expect_response(lambda response: read_response(response, api_path), timeout=12500) as received:
@@ -113,7 +134,7 @@ def open_thread(page, account: dict, target: dict):
     if payload.get("nextCursor"):
         root = comment_node(article, thread_id).locator("xpath=ancestor::li[1]")
         for _ in range(3):
-            more = root.get_by_role("button", name=re.compile(r"load more replies", re.I))
+            more = root.get_by_role("button", name=re.compile(r"(?:load|show) more replies", re.I))
             with page.expect_response(lambda response: read_response(response, api_path), timeout=6500) as received:
                 more.click(timeout=5500)
             payload = received.value.json()

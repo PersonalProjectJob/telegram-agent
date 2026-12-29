@@ -76,7 +76,7 @@ def _find_comment(page, region, endpoint, payload, wanted, label):
 
 def _open(page, rotation, account, base, post_id, draft, content_id):
     is_post = draft["action"] == "post"
-    path = rotation.prod.account_route(account) + "/posts/" + post_id
+    path = rotation.conversation.post_path(post_id)
     endpoint = f"{base}/posts/{post_id}" + ("" if is_post else "/comments")
     data = _read(page, endpoint, lambda: page.goto(
         rotation.prod.ORIGIN + path, wait_until="domcontentloaded", timeout=15000))
