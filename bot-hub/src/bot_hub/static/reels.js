@@ -152,7 +152,7 @@ window.BotReels = (() => {
 
   /* A player may fetch for itself, without the sign-in of the page, so its link carries a pass of its own.
      When even that fails, the page fetches the file and hands it over. */
-  function videoPlayer(el, detail, large) {
+  function videoPlayer(el, detail) {
     let playing = '';
     let trouble = '';
     const wrap = el('div', { class: 'reel-player-wrap' });
@@ -165,14 +165,13 @@ window.BotReels = (() => {
       // Safari may wait for ever without calling it an error.
       setTimeout(() => { if (src !== playing && wrap.isConnected && video.isConnected && !video.readyState && !video.error) { trouble = 'stalled'; failed(); } }, 7000);
       wrap.replaceChildren(video, cover);
-      if (large) video.play().catch(() => {}); // the controls are there when the browser wants a press
     };
     const start = () => show(detail.watch_url, fetched);
     const fetched = async () => {
       if (!wrap.isConnected) return;
       URL.revokeObjectURL(playing);
       try {
-        const response = await fetch(`${detail.video_url}?after=${encodeURIComponent(trouble || (large ? 'large' : 'retry'))}`, { credentials: 'same-origin' });
+        const response = await fetch(`${detail.video_url}?after=${encodeURIComponent(trouble || 'retry')}`, { credentials: 'same-origin' });
         if (!response.ok) throw new Error(response.status === 401 ? 'Phiên đăng nhập đã hết hạn. Hãy tải lại trang.' : `Máy chủ trả lỗi ${response.status}.`);
         const file = await response.blob();
         if (!wrap.isConnected) return;
@@ -189,15 +188,23 @@ window.BotReels = (() => {
     return wrap;
   }
 
-  function watchLarge(el, detail) {
+  /* The same player moves into the dialog and back: two of them on one file hold each other up in Safari. */
+  function watchLarge(el, detail, player) {
+    const place = document.createComment('player');
+    player.replaceWith(place);
     const close = el('button', { type: 'button', class: 'btn' }, 'Đóng');
     const dialog = el('dialog', { class: 'reel-viewer', 'aria-label': `Xem clip ${detail.title || detail.topic_source}` },
-      videoPlayer(el, detail, true),
+      player,
       el('div', { class: 'dialog-actions' }, el('a', { class: 'btn', href: detail.video_url, download: `${detail.id}.mp4` }, 'Tải video'), close));
     close.addEventListener('click', () => dialog.close());
-    dialog.addEventListener('close', () => dialog.remove());
+    dialog.addEventListener('close', () => {
+      player.querySelector('video')?.pause();
+      place.replaceWith(player);
+      dialog.remove();
+    });
     document.body.append(dialog);
     dialog.showModal();
+    player.querySelector('video')?.play().catch(() => {}); // the controls are there when the browser wants a press
   }
 
   async function load(host, deps) {
@@ -304,12 +311,13 @@ window.BotReels = (() => {
             const editable = detail.status === 'pending_review' || detail.status === 'script_review';
 
             const large = el('button', { type: 'button', class: 'btn sm primary' }, '▶ Xem clip');
-            large.addEventListener('click', () => watchLarge(el, detail));
+            large.addEventListener('click', () => watchLarge(el, detail, screen));
             const isScript = detail.status === 'script_review';
             const working = WORKING.includes(detail.status);
             const old = detail.video_url && (isScript || working);
+            const screen = detail.video_url ? videoPlayer(el, detail) : null;
             const player = detail.video_url
-              ? el('div', { class: 'reel-player' }, old ? el('span', { class: 'muted' }, 'Clip cũ, sẽ được thay') : null, videoPlayer(el, detail), large,
+              ? el('div', { class: 'reel-player' }, old ? el('span', { class: 'muted' }, 'Clip cũ, sẽ được thay') : null, screen, large,
                 el('a', { class: 'btn sm', href: detail.video_url, download: `${detail.id}.mp4` }, 'Tải video'))
               : el('div', { class: 'reel-player-wrap' }, el('p', { class: 'muted' }, detail.media_pruned ? 'Video đã được dọn tự động (giữ lịch sử).' : isScript ? 'Clip chỉ được tạo sau khi bạn duyệt kịch bản.' : 'Chưa có clip.'));
 
