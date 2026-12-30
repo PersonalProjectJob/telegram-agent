@@ -228,7 +228,7 @@ class BotModels:
         command = self.accounts.launcher.find(self.accounts.vendors[vendor])
         if not command:
             return []
-        code, output = self.accounts.launcher.run([*command, *(("debug", "models") if vendor == "codex" else ("models",))], 20)
+        code, output = self.accounts.launcher.run([*command, *(("debug", "models") if vendor == "codex" else ("models",))], 20, self.accounts.signed_in(vendor))
         return [] if code else (codex_models if vendor == "codex" else agy_models)(output)
 
     def _models(self, vendor: str, account: str, fresh: bool) -> list[dict]:

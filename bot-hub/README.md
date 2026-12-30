@@ -90,20 +90,29 @@ bash bot-hub/scripts/install-agents.sh
 
 CLI nằm trong `~/.local/share/bot-agents/bin`. `bot-hub.service` và `nexora-deals.service` đã đặt thư mục này đầu `PATH`. Các unit của Community trỏ `NEXORA_AGY_CLI` tới cùng `agy` này. Bot cần agy 1.6 trở lên vì dùng `--no-server`.
 
-1. Bấm **Kết nối**. Thay tài khoản đang dùng thì cần mật khẩu quản trị, xem phần Quản trị ở trên.
+1. Bấm **Kết nối**, hoặc **Thêm tài khoản** khi hãng đã có một tài khoản. Thêm mới không cần mật khẩu. Thay tài khoản đang có, đổi thứ tự hoặc gỡ thì cần mật khẩu quản trị, xem phần Quản trị ở trên.
 2. Mở trang đăng nhập. Codex hiện mã để nhập trên trang của hãng. Claude và agy trả một mã để dán lại vào Hub. Phiên hết hạn sau 15 phút.
-3. **Gỡ** xóa đăng nhập của CLI khỏi máy chủ. Bot dùng hãng đó sẽ lỗi cho tới khi kết nối lại.
+3. **Gỡ** xóa đăng nhập của CLI khỏi máy chủ. Gỡ tài khoản cuối cùng thì bot dùng hãng đó sẽ lỗi cho tới khi kết nối lại.
+
+**Nhiều tài khoản và tự chuyển** (Codex, Claude, agy; tối đa 6 tài khoản mỗi hãng, mã ở `agentfleet_common/logins.py`):
+
+- Bot dùng tài khoản đứng đầu danh sách. Hãng báo hết hạn mức hoặc từ chối đăng nhập thì bot gọi lại ngay bằng tài khoản kế tiếp trong cùng lần gọi. Mọi tài khoản đều hết thì mới sang model dự phòng. Lỗi khác, kể cả quá thời gian, không đổi tài khoản.
+- Tài khoản hết hạn mức được bỏ qua cho tới giờ hãng báo, và được thử lại ít nhất mỗi giờ một lần. Không có giờ báo, hoặc bị từ chối đăng nhập, thì nghỉ 10 phút. Hạn mức được ghi riêng cho từng model. **Dùng lại ngay** bỏ thời gian nghỉ, **Ưu tiên** đưa tài khoản lên đầu.
+- Tài khoản đầu tiên là đăng nhập mặc định của CLI. Mỗi tài khoản thêm có thư mục riêng `~/.config/bot-agents/accounts/<hãng>/<mã>/` (quyền `0700`), dùng làm `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, hoặc `HOME` của agy. agy ở thư mục riêng lưu đăng nhập trong tệp thay cho keyring. Thứ tự nằm trong `order.json`, thời gian nghỉ trong các tệp `.rest` cạnh đó.
+- Hub hiện phần hạn mức còn lại của agy bằng `agy usage --json`, không tốn lượt gọi. Codex và Claude không có lệnh tương đương.
+- Hub từ chối thêm trùng một email. Codex không cho biết email nên không phát hiện được trùng.
+- Khi Listener quản lý phân bổ model, bot chỉ dùng tài khoản mặc định.
 
 - **DeepSeek** dùng khóa API. Hub gọi `GET https://api.deepseek.com/user/balance` để kiểm tra khóa và đọc số dư, sau đó mới lưu vào `~/.config/bot-agents/deepseek.json` (quyền `0600`). Community đọc khóa này khi có tác vụ chọn DeepSeek.
 - **Gemini API** dùng khóa của [Google AI Studio](https://aistudio.google.com/api-keys), tách biệt với gói đăng ký của agy. Hub đọc danh sách model để kiểm tra khóa (không tốn tiền) rồi lưu vào `~/.config/bot-agents/gemini.json`. Google không cho đọc số dư bằng khóa. Chỉ dùng được model có giá trong `spend.py`.
 - **Trần chi phí** áp dụng cho mỗi khóa API (DeepSeek, Gemini): tổng tiền cộng dồn trong một tháng dương lịch theo giờ Việt Nam, chung cho mọi bot và cả lần chạy thử. Phải nhập khi kết nối, mặc định 10 USD. Chỉ Owner, người có mật khẩu quản trị, đổi được bằng nút **Trần**. DeepSeek chọn được USD hoặc CNY theo loại tiền của tài khoản, tính theo bảng giá chính thức của loại tiền đó; Gemini dùng USD. Đổi loại tiền thì phải nhập lại số tiền. `agentfleet_common/paid.py` là nơi duy nhất gửi khóa tới model. Trước mỗi lần gọi, nó giữ trước mức cao nhất có thể trong `~/.config/bot-agents/spend.sqlite3`; phần còn lại không đủ thì không gửi. Gọi xong thì thay bằng chi phí thật. Lần gọi bị ngắt giữa chừng giữ nguyên mức cao nhất. Không đọc được sổ thì không gửi. Riêng tác vụ tìm web, hãng tự đọc trang và không có tham số giới hạn, nên phần này giữ trước 300.000 token; một lần tìm lớn hơn mức đó có thể vượt trần đúng phần chênh lệch.
-- Mỗi hãng có một tài khoản, là tài khoản mặc định mà bot đang dùng. Đăng nhập mới thay tài khoản cũ khi hoàn tất. Hủy hoặc lỗi thì giữ tài khoản cũ. `codex login` xóa đăng nhập cũ ngay khi bắt đầu, nên Hub chạy lệnh này trong thư mục tạm bên trong `CODEX_HOME` rồi mới thay `auth.json`.
+- Kết nối lại một tài khoản chỉ thay đăng nhập cũ khi hoàn tất. Hủy hoặc lỗi thì giữ đăng nhập cũ. `codex login` xóa đăng nhập cũ ngay khi bắt đầu, nên Hub chạy lệnh này trong thư mục tạm bên trong `CODEX_HOME` rồi mới thay `auth.json`.
 - agy cần bản có lệnh `login` (đã thử 1.6.4). Với bản cũ như 1.5.9, Hub chỉ hiện trạng thái và ẩn các nút.
 - Link, mã và mật khẩu không được ghi vào nhật ký. Email hiển thị ở dạng che. Chỉ link tới đúng trang đăng nhập của hãng mới được hiện.
 - Khi Hub chạy bằng systemd, mỗi lệnh CLI là một user unit tạm (`systemd-run --user`), để có cùng môi trường với bot và không bị `MemoryDenyWriteExecute` của `bot-hub.service` chặn. Các biến khóa API bị loại.
 - Nếu Listener quản lý phân bổ model (`ai.managed`), đổi tài khoản tại đây không cập nhật `bindings` của Listener. Dừng bot và đối chiếu lại như bước 2 bên dưới.
 
-API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor`, riêng DeepSeek và Gemini thêm `key`, `cap` khi kết nối. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`, khóa DeepSeek là chuỗi `sk-` bất kỳ kết thúc bằng `demo`.
+API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor` và `account` (mã trong danh sách; `new` để thêm; bỏ trống là tài khoản mặc định), `/prefer` và `/wake` nhận `vendor`, `account`. Riêng DeepSeek và Gemini thêm `key`, `cap` khi kết nối. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`, khóa DeepSeek là chuỗi `sk-` bất kỳ kết thúc bằng `demo`.
 
 ## Model cho BOT
 

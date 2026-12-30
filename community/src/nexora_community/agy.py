@@ -191,16 +191,29 @@ def _environment() -> dict:
             if not re.search(r"API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL", key, re.I)}
 
 
+def _logins(vendor: str):
+    """The module that knows the accounts of a subscription vendor. The Listener assigns accounts itself."""
+    if TELEMETRY or vendor in ("deepseek", "gemini"):
+        return None
+    try:
+        from agentfleet_common import logins
+    except ImportError:  # common/src is not on PYTHONPATH: the login the CLI has by itself
+        return None
+    return logins
+
+
 def _failure(hint: str) -> RuntimeError:
     for code, pattern in (
         ("cap", r"^cap\b"),  # the monthly cost cap of Bot Hub, from paid.py
         ("busy", r"^busy\b"),  # overloaded, from paid.py
-        ("quota", r"429|quota|rate.limit|usage.limit|resource.exhausted"),
-        ("auth", r"\bauth\b|authenticat|unauthorized|401|(?:required|please).*(?:sign|log).?in|not logged in"),
+        ("quota", r"\b429\b|quota|rate.limit|usage.limit|resource.exhausted"),
+        ("auth", r"\bauth\b|authenticat|unauthorized|\b401\b|(?:required|please).*(?:sign|log).?in|not logged in"),
         ("timeout", r"time.?out|timed.out|deadline"),
     ):
         if re.search(pattern, hint, re.I):
-            return RuntimeError(code)
+            error = RuntimeError(code)
+            error.hint = hint
+            return error
     return RuntimeError("cli_failure")
 
 
@@ -224,6 +237,26 @@ def _turns(stdout: str) -> list[dict]:
 
 
 def _invoke(prompt, stop, choice, attempt, deadline):
+    """The accounts of the vendor in order: the next one when an account is out of quota or signed out."""
+    vendor, model = choice.get("vendor", "agy"), choice["model"]
+    logins = _logins(vendor)
+    if not logins:
+        return _once(prompt, stop, choice, attempt, deadline, {})
+    failure = RuntimeError("quota")  # when every account rests
+    for account in logins.ready(vendor, model):
+        try:
+            return _once(prompt, stop, choice, attempt, deadline, logins.env(vendor, account))
+        except RuntimeError as error:
+            failure = error
+            if str(error) not in ("quota", "auth"):
+                raise
+            logins.rest(vendor, account, model, str(error), getattr(error, "hint", ""))
+            if deadline - time.monotonic() < 10:
+                break
+    raise failure
+
+
+def _once(prompt, stop, choice, attempt, deadline, account):
     cmd, stdin = _command(choice, prompt)
     vendor = choice.get("vendor", "agy")
     if stop.is_set():
@@ -235,7 +268,7 @@ def _invoke(prompt, stop, choice, attempt, deadline):
         with subprocess.Popen(
             cmd,
             cwd=cwd,
-            env=_environment(),
+            env={**_environment(), **account},
             stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

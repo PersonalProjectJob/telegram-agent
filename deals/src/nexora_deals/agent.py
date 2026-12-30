@@ -114,8 +114,21 @@ def recorder(data, run_id):
     return Local('deals', run_id, Path(data) / 'ai-usage')
 
 
+def _logins(vendor):
+    """The module that knows the accounts of a subscription vendor, None for a paid key or without common/src."""
+    if VENDORS[vendor] is _paid:
+        return None
+    try:
+        from agentfleet_common import logins
+    except ImportError:
+        return None
+    return logins
+
+
 class Agent:
-    """Try the configured vendors in order: [{"vendor", "model", "effort"}]."""
+    """Try the configured vendors in order: [{"vendor", "model", "effort"}].
+
+    A vendor with several accounts in Bot Hub is asked again with the next one when an account is out of quota."""
 
     def __init__(self, vendors, timeout=900, total=2400, run=subprocess.run, log=print, telemetry=None, usage=None):
         self.telemetry, self.usage = telemetry, usage  # the Listener's record, or the bot's own
@@ -125,9 +138,24 @@ class Agent:
         self.vendors, self.timeout, self.run, self.log = vendors, timeout, run, log
         self.used, self.left = None, total  # seconds left for all calls of this run
 
+    def _turns(self, failures):
+        """Each vendor once, and again with its next account as long as `again` is set."""
+        for item in self.vendors:
+            name, model = item['vendor'], item.get('model') or ''
+            logins = None if self.telemetry else _logins(name)  # the Listener assigns accounts itself
+            accounts = logins.ready(name, model) if logins else ['main']
+            if not accounts:
+                failures.append(f'{name}: every account is out of quota or signed out')
+                self.log('agent ' + failures[-1])
+            for account in accounts:
+                self.again = False
+                yield item, account, logins
+                if not self.again:
+                    break
+
     def ask(self, prompt, schema):
         failures = []
-        for item in self.vendors:
+        for item, account, logins in self._turns(failures):
             name = item['vendor']
             if self.left < 30:
                 failures.append(f'{name}: no time left in this run')
@@ -135,6 +163,8 @@ class Agent:
             limit, begun = min(self.timeout, self.left), time.monotonic()
             env = {key: value for key, value in os.environ.items()
                    if key.upper() in ENVIRONMENT or key.startswith('LC_')}
+            if logins:
+                env.update(logins.env(name, account))
             with tempfile.TemporaryDirectory(prefix='deals-agent-') as temporary:
                 folder = Path(temporary)
                 try:
@@ -146,7 +176,7 @@ class Agent:
                 args[0] = shutil.which(args[0]) or args[0]
                 managed, recorder = bool(self.telemetry), self.telemetry or self.usage
                 attempt = recorder.attempt("research", item) if recorder else None
-                result = "error"
+                result, done = "error", None
                 try:
                     done = self.run(args, input=stdin, cwd=folder, env=env, capture_output=True,
                                     text=True, encoding='utf-8', timeout=limit)
@@ -168,6 +198,12 @@ class Agent:
                     failures.append(f'{name}: no answer in {limit:.0f} s')
                 except (ValueError, OSError) as error:
                     failures.append(f'{name}: invalid response' if managed else f'{name}: {error}')
+                    hint = str(error)
+                    if logins and done and done.returncode:  # with exit code 0 the output is an answer that quotes pages
+                        hint += f' {done.stderr} {done.stdout[-4000:]}'
+                    if logins and (why := logins.reason(hint)):
+                        logins.rest(name, account, item.get('model') or '', why, hint)
+                        self.again = True
                 else:
                     result = "ok"
                     observed = attempt.row["model"] if managed else item.get("model")

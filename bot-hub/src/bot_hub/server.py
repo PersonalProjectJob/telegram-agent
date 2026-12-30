@@ -322,11 +322,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/community/login/connect":
             return bool(self.server.logins) and self.server.logins.saved(data.get("accounts"))
         if path == "/api/agents/connect":
-            return bool(self.server.agents) and self.server.agents.connected(data.get("vendor"))
+            return bool(self.server.agents) and self.server.agents.connected(data.get("vendor"), data.get("account"))
         if path.startswith("/api/community/reels"):
             return path != "/api/community/reels/draft"
         return method in ("PUT", "DELETE") or path.endswith("/reset") or path in (
-            "/api/community/content", "/api/community/login/forget", "/api/agents/logout", "/api/agents/cap", "/api/models/save",
+            "/api/community/content", "/api/community/login/forget", "/api/agents/logout", "/api/agents/prefer", "/api/agents/cap", "/api/models/save",
             "/api/models/restore", "/api/ai/assignments", "/api/ai/rollback")
 
     def _reel_accounts(self) -> list[dict]:
@@ -387,7 +387,8 @@ class Handler(BaseHTTPRequestHandler):
     def _agents(self, operation: str, payload: object) -> None:
         """Sign the Agent CLIs in and out. Links, codes and passwords must not reach the audit log."""
         agents = self.server.agents
-        fields = {"connect": {"vendor", "key", "cap", "currency"}, "logout": {"vendor"}, "cap": {"vendor", "cap", "currency"},
+        fields = {"connect": {"vendor", "account", "key", "cap", "currency"}, "logout": {"vendor", "account"},
+                  "prefer": {"vendor", "account"}, "wake": {"vendor", "account"}, "cap": {"vendor", "cap", "currency"},
                   "answer": {"job", "text"}, "cancel": {"job"}}.get(operation)
         if fields is None:
             return self._error(404, "Không tìm thấy.")
@@ -398,21 +399,25 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if operation == "connect":
                 agents.connect(payload.get("vendor"), lambda vendor, phase: self._audit(
-                    "agent:login", vendor, phase == "done", {"done": "Đã đăng nhập", "cancelled": "Đã hủy"}.get(phase, "Không thành công")), payload.get("key"), payload.get("cap"), payload.get("currency", "USD"))
+                    "agent:login", vendor, phase == "done", {"done": "Đã đăng nhập", "cancelled": "Đã hủy"}.get(phase, "Không thành công")), payload.get("key"), payload.get("cap"), payload.get("currency", "USD"),
+                    payload.get("account"))
             elif operation == "cap":
                 agents.set_cap(payload.get("vendor"), payload.get("cap"), payload.get("currency", "USD"))
             elif operation == "logout":
-                agents.logout(payload.get("vendor"))
+                agents.logout(payload.get("vendor"), payload.get("account"))
+            elif operation in ("prefer", "wake"):
+                getattr(agents, operation)(payload.get("vendor"), payload.get("account"))
             elif operation == "answer":
                 agents.answer(payload.get("job"), payload.get("text"))
             else:
                 agents.cancel(payload.get("job"))
         except AccountError as error:
-            if operation in ("connect", "logout", "cap"):
+            if operation not in ("answer", "cancel"):
                 self._audit("agent:" + operation, target, False, str(error))
             return self._error(error.status, str(error))
-        if operation in ("connect", "logout", "cap"):
-            done = {"connect": "Bắt đầu đăng nhập", "logout": "Đã gỡ đăng nhập", "cap": ""}[operation]
+        if operation not in ("answer", "cancel"):
+            done = {"connect": "Bắt đầu đăng nhập", "logout": "Đã gỡ đăng nhập", "cap": "",
+                    "prefer": "Ưu tiên tài khoản khác", "wake": "Dùng lại tài khoản đang nghỉ"}[operation]
             if "cap" in payload:
                 done = (done and "Đã lưu khóa, ") + f"Trần {payload['cap']:g} {payload.get('currency', 'USD')} mỗi tháng"
             self._audit("agent:" + operation, target, True, done)
