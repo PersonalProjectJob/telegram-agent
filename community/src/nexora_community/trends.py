@@ -79,9 +79,9 @@ def origin(url: str) -> str:
         connection.close()
 
 
-def pages(answer: dict) -> set[str]:
+def pages(rows: list) -> set[str]:
     """Puts the real pages in place of the links of Google Search and returns those pages."""
-    rows = [row for row in answer["trends"][:10] if isinstance(row, dict) and isinstance(row.get("urls"), list)]
+    rows = [row for row in rows[:10] if isinstance(row, dict) and isinstance(row.get("urls"), list)]
     links = {url for row in rows for url in row["urls"][:5] if isinstance(url, str) and url.startswith(f"https://{REDIRECT}/")}
     with ThreadPoolExecutor(8) as pool:
         found = dict(zip(links, pool.map(origin, links)))
@@ -97,7 +97,8 @@ def choices() -> list[dict]:
             if row["vendor"] in WEB and (WEB[row["vendor"]] is None or row["model"] in WEB[row["vendor"]])]
 
 
-def ask(text: str, usage: Local) -> dict:
+def ask(text: str, usage: Local, field: str = "trends") -> dict:
+    """The model's answer, an object whose `field` is a list."""
     problem, rows, begun = "no_model", choices(), time.monotonic()
     for choice in rows:
         left = SECONDS - (time.monotonic() - begun)
@@ -113,7 +114,7 @@ def ask(text: str, usage: Local) -> dict:
                 outcome = "timeout" if problem == "timeout" else "error"
                 continue
             answer = json.loads(reply["response"])
-            if not isinstance(answer, dict) or not isinstance(answer.get("trends"), list):
+            if not isinstance(answer, dict) or not isinstance(answer.get(field), list):
                 raise ValueError
             outcome = "ok"
             return answer
@@ -135,7 +136,7 @@ def look(settings: dict, country: str, known: list[str], refused: list[str], usa
         except (OSError, ValueError, ET.ParseError) as error:
             print(json.dumps(dict(event="google_trends_unavailable", country=country, error=type(error).__name__)), flush=True)
         answer = ask(prompt(settings, country, searches, known, refused), usage)
-        seen = {news["url"] for item in searches for news in item["news"]} | pages(answer)
+        seen = {news["url"] for item in searches for news in item["news"]} | pages(answer["trends"])
         return trends.usable(answer, seen, country), ""
     except RuntimeError as error:
         return [], str(error)

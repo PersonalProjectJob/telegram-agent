@@ -177,21 +177,27 @@ def finish(folder, rows, problem="", done=None) -> int:
     return added
 
 
+def links(raw) -> list[str]:
+    """The plain https links among what a model gave as sources."""
+    urls = []
+    for url in raw[:5] if isinstance(raw, list) else []:
+        if isinstance(url, str) and len(url) <= 500 and re.fullmatch(r"https://[^\s\"'<>\\]+", url):
+            try:
+                host = urlsplit(url).hostname
+            except ValueError:
+                continue
+            if host and "." in host and "@" not in urlsplit(url).netloc:
+                urls.append(url)
+    return urls
+
+
 def usable(raw, seen: set[str], country: str) -> list[dict]:
     """The model's suggestions that can be shown. `seen`: links that Google Trends or Google Search gave."""
     found = []
     for row in raw.get("trends", [])[:10] if isinstance(raw, dict) and isinstance(raw.get("trends"), list) else []:
         if not isinstance(row, dict) or row.get("source") not in SOURCES:
             continue
-        urls = []
-        for url in row["urls"][:5] if isinstance(row.get("urls"), list) else []:
-            if isinstance(url, str) and len(url) <= 500 and re.fullmatch(r"https://[^\s\"'<>\\]+", url):
-                try:
-                    host = urlsplit(url).hostname
-                except ValueError:
-                    continue
-                if host and "." in host and "@" not in urlsplit(url).netloc:
-                    urls.append(url)
+        urls = links(row.get("urls"))
         try:
             item = dict(title=_text(row.get("title"), "", TITLE), why=_text(row.get("why"), "", 500), brief=_text(row.get("brief"), "", BRIEF, lines=True))
         except ValueError:

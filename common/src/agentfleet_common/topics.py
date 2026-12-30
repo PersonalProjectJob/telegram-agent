@@ -5,6 +5,7 @@ without the owner's approval" does not depend on the agent: `claim` is the last 
 """
 from contextlib import closing
 import datetime as dt
+import json
 from pathlib import Path
 import sqlite3
 import time
@@ -15,16 +16,21 @@ STATES = ("draft", "approved", "paused")  # and "proposed": filled in from a tre
 TITLE, BRIEF, NOTE = 160, 4000, 300
 POST_TITLE, POST_TEXT = 120, 950  # what the Nexora form takes
 ATTEMPTS = 3
+STALE = 3 * 86400  # sources older than this are looked up again before another post
 VN = dt.timezone(dt.timedelta(hours=7))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id=1), review INTEGER NOT NULL, daily INTEGER NOT NULL, gap INTEGER NOT NULL);
 INSERT OR IGNORE INTO settings VALUES (1, 1, 3, 4);
 CREATE TABLE IF NOT EXISTS topics (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
-  dnas TEXT NOT NULL, quota INTEGER NOT NULL, until TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL, trend INTEGER NOT NULL DEFAULT 0);
+  dnas TEXT NOT NULL, quota INTEGER NOT NULL, until TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL, trend INTEGER NOT NULL DEFAULT 0,
+  facts TEXT NOT NULL DEFAULT '[]', sought REAL NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, trouble TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, topic INTEGER NOT NULL, topic_title TEXT NOT NULL, dna TEXT NOT NULL,
   title TEXT NOT NULL, text TEXT NOT NULL, category TEXT NOT NULL, state TEXT NOT NULL, auto INTEGER NOT NULL, created REAL NOT NULL,
   sent REAL, attempts INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
 """
+ADDED = {"trend": "INTEGER NOT NULL DEFAULT 0", "facts": "TEXT NOT NULL DEFAULT '[]'", "sought": "REAL NOT NULL DEFAULT 0",
+         "tries": "INTEGER NOT NULL DEFAULT 0", "trouble": "TEXT NOT NULL DEFAULT ''"}  # columns that older files lack
+# A topic of the owner is written about only from `facts`, each with its source. One from a trend has its sources in the brief.
 # Post states: waiting (for the owner), approved, sending, published, uncertain (sent, not confirmed), rejected, failed.
 SENT = "('sending','published','uncertain')"
 
@@ -38,9 +44,9 @@ def _open(folder: Path) -> sqlite3.Connection:
         if fresh:
             path.chmod(0o600)
         db.executescript(SCHEMA)
-        if "trend" not in {row["name"] for row in db.execute("PRAGMA table_info(topics)")}:  # files from before proposals
+        for name in ADDED.keys() - {row["name"] for row in db.execute("PRAGMA table_info(topics)")}:
             try:
-                db.execute("ALTER TABLE topics ADD COLUMN trend INTEGER NOT NULL DEFAULT 0")
+                db.execute(f"ALTER TABLE topics ADD COLUMN {name} {ADDED[name]}")
             except sqlite3.OperationalError as error:
                 if "duplicate column" not in str(error):  # the bot or the Hub added it a moment ago
                     raise
@@ -119,7 +125,8 @@ def view(folder) -> dict:
             counts = dict(db.execute("SELECT state, count(*) FROM posts WHERE topic=? GROUP BY state", (row["id"],)).fetchall())
             published = counts.get("published", 0) + counts.get("uncertain", 0) + counts.get("sending", 0)
             found.append(dict(id=row["id"], kind=row["kind"], title=row["title"], brief=row["brief"], dnas=_names(row), quota=row["quota"],
-                              until=row["until"], state=row["state"], trend=row["trend"], published=published, waiting=counts.get("waiting", 0),
+                              until=row["until"], state=row["state"], trend=row["trend"], facts=json.loads(row["facts"]), trouble=row["trouble"],
+                              gave_up=row["tries"] >= ATTEMPTS, published=published, waiting=counts.get("waiting", 0),
                               approved=counts.get("approved", 0), full=published >= row["quota"], expired=bool(row["until"]) and row["until"] < today))
         fields = "id, topic, topic_title, dna, title, text, category, state, auto, created, sent, note"
         posts = [dict(row) for state in ("state IN ('waiting','approved','sending') ORDER BY id", "state NOT IN ('waiting','approved','sending') ORDER BY id DESC LIMIT 20")
@@ -157,6 +164,8 @@ def save_topic(folder, raw, known, key=None) -> int:
     with _Write(folder) as db:
         if key is None:
             return db.execute("INSERT INTO topics (kind,title,brief,dnas,quota,until,state,updated) VALUES (?,?,?,?,?,?,?,?)", values).lastrowid
+        # Sources belong to the subject and the requirements as they were.
+        db.execute("UPDATE topics SET facts='[]', sought=0, tries=0, trouble='' WHERE id=? AND (title!=? OR brief!=?)", (key, values[1], values[2]))
         if not db.execute("UPDATE topics SET kind=?,title=?,brief=?,dnas=?,quota=?,until=?,state=?,updated=? WHERE id=?", (*values, key)).rowcount:
             raise KeyError("Không tìm thấy chủ đề.")
         return key
@@ -206,10 +215,35 @@ def offer(folder, now=None) -> list[dict]:
         open_posts = db.execute("SELECT count(*) FROM posts WHERE state IN ('waiting','approved')").fetchone()[0]
         if sent + open_posts >= limits["daily"] or not limits["review"] and _wait(db, now):
             return []
-        return [dict(id=row["id"], title=row["title"], brief=row["brief"], dnas=_names(row),
+        return [dict(id=row["id"], title=row["title"], brief=row["brief"], dnas=_names(row), facts=json.loads(row["facts"]),
                      rejected=[f"{old['title']}: {old['note']}" for old in db.execute(
                          "SELECT title, note FROM posts WHERE topic=? AND state='rejected' AND note!='' ORDER BY id DESC LIMIT 3", (row["id"],))])
-                for row in _open_topics(db, now) if row["used"] < row["quota"]]
+                for row in _open_topics(db, now) if row["used"] < row["quota"] and (row["trend"] or row["facts"] != "[]")]
+
+
+def unsourced(folder) -> list[dict]:
+    """The owner's topics that still get a post and have no sources, or old ones."""
+    now = time.time()
+    with closing(_open(folder)) as db:
+        return [dict(id=row["id"], title=row["title"], brief=row["brief"]) for row in _open_topics(db, now)
+                if not row["trend"] and row["used"] < row["quota"] and row["tries"] < ATTEMPTS and now - row["sought"] > STALE]
+
+
+def source(folder, topic, facts, trouble="") -> None:
+    """Keeps what was found for a topic, unless the owner changed it meanwhile. Without facts the older ones stay."""
+    with _Write(folder) as db:
+        if facts:
+            db.execute("UPDATE topics SET facts=?, sought=?, tries=0, trouble='' WHERE id=? AND title=? AND brief=?",
+                       (json.dumps(facts, ensure_ascii=False), time.time(), topic["id"], topic["title"], topic["brief"]))
+        else:
+            db.execute("UPDATE topics SET tries=tries+1, trouble=? WHERE id=? AND title=? AND brief=?", (trouble, topic["id"], topic["title"], topic["brief"]))
+
+
+def seek_again(folder, key) -> None:
+    """The owner asks for another search."""
+    with _Write(folder) as db:
+        if not db.execute("UPDATE topics SET sought=0, tries=0, trouble='' WHERE id=? AND trend=0", (key,)).rowcount:
+            raise KeyError("Không tìm thấy chủ đề.")
 
 
 def written(folder) -> list[dict]:

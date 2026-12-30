@@ -41,8 +41,8 @@ TASKS = {
                          "Kiểm tra bản nháp trước khi đăng. Bản nháp chưa được duyệt thì không đăng."),
     "community.similarity": ("Kiểm tra trùng ý", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
                              "So các bản nháp với nhau và với luồng để tìm ý trùng."),
-    "community.trends": ("Tìm xu hướng", "Nexora Community", ("deepseek", "gemini"),
-                         "Tìm trên web các xu hướng để gợi ý chủ đề đăng bài. Chưa chọn thì dùng model của Soạn nội dung nếu model đó tìm được web."),
+    "community.trends": ("Tìm xu hướng và nguồn", "Nexora Community", ("deepseek", "gemini"),
+                         "Tìm trên web các xu hướng để gợi ý chủ đề, và nguồn cho chủ đề OWNER thêm. Chưa chọn thì dùng model của Soạn nội dung nếu model đó tìm được web."),
 }
 # DeepSeek searches the web with this model alone; the others answer HTTP 400.
 ONLY = {task: {"deepseek": ["deepseek-flash"]} for task in ("deals.research", "community.trends")}

@@ -524,8 +524,10 @@ def compose_planned(account, posts, followup, brief, stop):
         subject = brief["subject"]
         task = (f"Viết một bài mới theo chủ đề OWNER đã duyệt: {subject['title']}. "
                 + (f"Yêu cầu bắt buộc của OWNER:\n<yeu_cau>\n{subject['brief']}\n</yeu_cau>\n" if subject["brief"] else "")
+                + ("Mọi con số, ngày tháng, tên và sự kiện phải lấy từ du_kien trong Nguồn, không thêm dữ kiện nào khác. "
+                   "Nhắc tự nhiên tên nơi đưa tin của dữ kiện chính, không chèn link. " if subject["facts"] else "")
                 + "title tối đa 120 ký tự, text tối đa 950 ký tự, topic chọn từ: " + ", ".join(TOPICS) + ".")
-        source = dict(bai_bi_tu_choi=subject["rejected"])
+        source = dict(du_kien=[dict(noi_dung=fact["text"], nguon=fact["url"]) for fact in subject["facts"]], bai_bi_tu_choi=subject["rejected"])
     raw = agy.call(
         f"DNA {account['dna']}, {account['type']}. Động cơ: {profile['motivation']}. Giọng: {profile['voice']}. "
         f"Việc: {task} Góc nhìn được giao: {brief['angle']} "

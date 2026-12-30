@@ -513,17 +513,27 @@ class CommunityAdmin:
     def _dnas(self) -> list[str]:
         return [account["dna"] for account in self.activity_accounts()]
 
-    def change_topics(self, method: str, part: str, key: int | None, payload: object) -> tuple[str, bool]:
-        """Saves one change. Returns what was done, for the audit log, and whether new trends are needed to fill the list again."""
+    def change_topics(self, method: str, part: str, key: int | None, payload: object) -> tuple[str, list[str]]:
+        """Saves one change. Returns what was done, for the audit log, and the searches it calls for: trends, research."""
         done = self._change_topics(method, part, key, payload)
-        short = part in ("topics", "trends", "trend-settings") and trends.fill(self.runtime_config_path.parent) > 0
-        return done, short and part == "topics" and method == "DELETE"
+        folder = self.runtime_config_path.parent
+        short = part in ("topics", "trends", "trend-settings") and trends.fill(folder) > 0
+        if part != "topics":
+            return done, []
+        if method == "DELETE":
+            return done, ["trends"] if short else []
+        return done, ["research"] if topics.unsourced(folder) else []
 
     def _change_topics(self, method: str, part: str, key: int | None, payload: object) -> str:
         folder = self.runtime_config_path.parent
         if part == "topic-settings" and method == "PUT" and key is None:
             topics.save_settings(folder, payload)
             return (f"{'Duyệt từng bài' if payload['review'] else 'Chỉ duyệt chủ đề'}, tối đa {payload['daily']} bài mỗi ngày, cách nhau {payload['gap']} giờ")
+        if part == "topics" and method == "POST" and key is not None:
+            if payload != {"action": "research"}:
+                raise ValueError("Yêu cầu không hợp lệ.")
+            topics.seek_again(folder, key)
+            return "Tìm lại nguồn cho chủ đề"
         if part == "topics" and (method == "POST") == (key is None) and method in ("POST", "PUT"):
             # A topic keeps a persona that was removed later; the owner can still save it.
             old = next((row["dnas"] for row in topics.view(folder)["topics"] if row["id"] == key), []) if key else []

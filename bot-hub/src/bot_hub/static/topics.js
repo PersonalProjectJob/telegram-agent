@@ -11,7 +11,7 @@ const TopicsTab = (() => {
   const SOURCE = { google: 'Google Trends', x: 'X.com', instagram: 'Instagram', tiktok: 'TikTok', web: 'Web' };
   const PROBLEM = {
     cap: 'đã chạm trần chi phí tháng', quota: 'hết hạn mức', auth: 'khóa API bị từ chối', timeout: 'quá thời gian chờ', busy: 'hãng đang quá tải',
-    no_model: 'chưa có model tìm được web, hãy chọn ở AI & Provider → Tìm xu hướng', bad_answer: 'model trả lời sai định dạng', cli_failure: 'hãng từ chối yêu cầu',
+    no_model: 'chưa có model tìm được web, hãy chọn ở AI & Provider → Tìm xu hướng và nguồn', no_source: 'không có nguồn đáng tin', bad_answer: 'model trả lời sai định dạng', cli_failure: 'hãng từ chối yêu cầu',
   };
   let data = null;
   let timer;
@@ -75,7 +75,7 @@ const TopicsTab = (() => {
     title.value = topic?.title || '';
     const type = el('select', null, Object.entries(KIND).map(([value, label]) => el('option', { value }, label)));
     type.value = topic?.kind || kind || 'post';
-    const brief = el('textarea', { rows: '6', maxlength: String(data.limits.brief), placeholder: '- Ý bắt buộc có\n- Điều không được nói\n- Nguồn hoặc link tham khảo' });
+    const brief = el('textarea', { rows: '6', maxlength: String(data.limits.brief), placeholder: 'Có thể để trống, Agent sẽ tự tìm nguồn.\n- Ý bắt buộc có\n- Điều không được nói\n- Link nên dùng' });
     brief.value = topic?.brief || '';
     const quota = el('input', { type: 'number', min: '1', max: '50' });
     quota.value = String(topic?.quota || 1);
@@ -124,6 +124,7 @@ const TopicsTab = (() => {
 
   function postCard(post) {
     const open = ['waiting', 'approved'].includes(post.state);
+    const facts = data.topics.find((topic) => topic.id === post.topic)?.facts || [];
     const approve = { action: 'approve', title: post.title, text: post.text, note: '' };
     return el('article', { class: 'persona-card', 'data-post': String(post.id) },
       el('div', { class: 'persona-top' },
@@ -136,7 +137,26 @@ const TopicsTab = (() => {
           button('Sửa', () => reviewPost(post)),
           open ? button('Từ chối', () => rejectPost(post), 'danger') : null) : null),
       el('p', { class: 'topic-text', dir: 'auto' }, post.text),
+      open && facts.length ? factList(facts) : null,
       post.note ? el('p', { class: 'muted' }, `Lý do: ${post.note}`) : null);
+  }
+
+  const link = (url) => el('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow' }, new URL(url).hostname.replace(/^www\./, ''));
+  /* The owner's topics that still wait for the first search. */
+  const seeking = (topic) => topic.kind === 'post' && topic.state === 'approved' && !topic.trend && !topic.full && !topic.expired
+    && !topic.facts.length && !topic.trouble;
+  const factList = (facts) => el('details', { class: 'facts' },
+    el('summary', null, `${facts.length} dữ kiện từ ${new Set(facts.map((fact) => new URL(fact.url).hostname)).size} nguồn`),
+    el('ul', null, facts.map((fact) => el('li', { dir: 'auto' }, fact.text, ' ', link(fact.url), fact.checked ? null : ' (link do AI đưa ra, chưa kiểm chứng)'))));
+
+  function sources(topic) {
+    if (topic.kind !== 'post' || topic.state !== 'approved' || topic.trend) return null;
+    const again = () => button('Tìm lại nguồn', () => attempt(`topics/${topic.id}`, 'POST', { action: 'research' }, 'Đang tìm nguồn.'));
+    if (topic.facts.length) return factList(topic.facts);
+    if (topic.full || topic.expired) return null;
+    if (!topic.trouble) return el('p', { class: 'muted' }, 'Đang tìm nguồn… Agent chỉ viết bài khi đã có nguồn.');
+    return el('div', { class: 'toolbar' }, el('span', { class: 'error-text' }, `Chưa tìm được nguồn: ${PROBLEM[topic.trouble] || 'lỗi không rõ'}. `
+      + (topic.gave_up ? 'Hãy thêm link hoặc viết rõ hơn trong yêu cầu.' : 'Bot sẽ thử lại trong giờ tới.')), again());
   }
 
   function topicCard(topic) {
@@ -160,7 +180,8 @@ const TopicsTab = (() => {
           button('Sửa', () => editTopic(topic)),
           proposed ? button('Từ chối', refuseTopic(topic), 'danger') : button('Xóa', () => askConfirm('Xóa chủ đề', `Xóa "${topic.title}"? Các bài đang chờ của chủ đề này sẽ bị hủy. Bài đã đăng vẫn còn trên Nexora.`, 'Xóa', true,
             () => attempt(`topics/${topic.id}`, 'DELETE', {}, 'Đã xóa chủ đề.')), 'danger'))),
-      topic.brief ? el('p', { class: 'topic-text', dir: 'auto' }, topic.brief) : null);
+      topic.brief ? el('p', { class: 'topic-text', dir: 'auto' }, topic.brief) : null,
+      sources(topic));
   }
 
   /* The server puts the next suggestion in its place, or starts a search when none is left. */
@@ -212,7 +233,7 @@ const TopicsTab = (() => {
         el('div', { class: 'persona-actions' }, button('Tạo chủ đề', () => editTopic(null, trend), 'primary'),
           button('Bỏ qua', () => attempt(`trends/${trend.id}`, 'POST', { action: 'dismissed' }, 'Đã bỏ qua gợi ý.')))),
       el('p', { class: 'topic-text', dir: 'auto' }, trend.why),
-      el('div', { class: 'persona-meta' }, trend.urls.map((url) => el('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow' }, new URL(url).hostname.replace(/^www\./, '')))));
+      el('div', { class: 'persona-meta' }, trend.urls.map(link)));
   }
 
   function editTrendSettings() {
@@ -254,7 +275,7 @@ const TopicsTab = (() => {
       countries: chosen }, same() ? 'Đã lưu cài đặt xu hướng.' : 'Đã lưu. Bấm "Cập nhật ngay" để tìm theo quốc gia mới chọn.')]]);
   }
 
-  /* Reads only the state of the update, so that nothing the owner is typing is lost. */
+  /* Reads only the state of the update, so that nothing the owner is typing is lost. `since` null: waits for sources instead. */
   function follow(since, left = 60) {
     clearTimeout(timer);
     timer = setTimeout(async () => {
@@ -262,7 +283,7 @@ const TopicsTab = (() => {
       try {
         const fresh = await apiJson('/api/community/topics');
         if (state.tab !== 'topics' || !fresh) return;
-        if (fresh.trending.settings.finished > since) {
+        if (since === null ? fresh.topics.filter(seeking).length < data.topics.filter(seeking).length : fresh.trending.settings.finished > since) {
           data = fresh;
           render();
           return;
@@ -325,13 +346,14 @@ const TopicsTab = (() => {
     filter.value = kind;
     filter.addEventListener('change', () => { kind = filter.value; render(); });
     const waiting = open.filter((post) => post.state === 'waiting').length;
+    if (!running && data.topics.some(seeking)) follow(null);
     $('tab-panel').replaceChildren(
       panel('Cách duyệt và nhịp đăng', 'tp-settings', settingsForm()),
       panel(`Bài chờ duyệt (${waiting})`, 'tp-posts', open.length ? el('div', { class: 'persona-list' }, open.map(postCard)) : el('p', { class: 'muted' }, 'Chưa có bài nào đang chờ.')),
       el('section', { class: 'card panel' },
         el('div', { class: 'panel-head' }, el('h3', null, `Chủ đề (${shown.length})`),
           el('div', { class: 'toolbar' }, filter, button('+ Thêm chủ đề', () => editTopic(null), 'primary'))),
-        el('div', { class: 'c' }, el('p', { class: 'muted' }, `Đang có ${taken}/${slots} chủ đề bài viết${proposed ? `, ${proposed} chờ bạn duyệt` : ''}. ${filling} Chủ đề bạn tự thêm được duyệt luôn.`), shown.length ? el('div', { class: 'persona-list' }, shown.map(topicCard))
+        el('div', { class: 'c' }, el('p', { class: 'muted' }, `Đang có ${taken}/${slots} chủ đề bài viết${proposed ? `, ${proposed} chờ bạn duyệt` : ''}. ${filling} Chủ đề bạn tự thêm được duyệt luôn, Agent tìm nguồn rồi viết bài.`), shown.length ? el('div', { class: 'persona-list' }, shown.map(topicCard))
           : el('p', { class: 'muted' }, 'Chưa có chủ đề. Bot chỉ đăng bài mới khi có chủ đề đã duyệt.'))),
       trendPanel(),
       past.length ? panel('Bài gần đây', 'tp-past', el('div', { class: 'persona-list' }, past.map(postCard))) : '');
