@@ -15,6 +15,7 @@ const TAB_LABELS = {
   config: 'Cấu hình Crawl',
   schedule: 'Lịch chạy',
   personas: 'Personas',
+  topics: 'Chủ đề và yêu cầu',
   community_runtime: 'Cài đặt hoạt động',
 };
 const ACTIVATIONS = { verified_on_prod: 'Đang hoạt động', pilot: 'Thử nghiệm', pending: 'Chờ bật, không đăng', disabled: 'Đã tắt, không đăng' };
@@ -159,6 +160,7 @@ function availableTabs(bot) {
   if (caps.has('deals_config')) tabs.push('config');
   if (caps.has('schedule')) tabs.push('schedule');
   if (caps.has('community_roster')) tabs.push('personas');
+  if (caps.has('community_runtime')) tabs.push('topics');
   if (caps.has('community_runtime')) tabs.push('community_runtime');
   return tabs;
 }
@@ -1244,6 +1246,7 @@ function loadActiveTab(bot) {
   else if (state.tab === 'config') loadDealsConfigTab();
   else if (state.tab === 'schedule') loadBotScheduleTab(bot.id, bot.unit);
   else if (state.tab === 'personas') loadPersonasTab();
+  else if (state.tab === 'topics') TopicsTab.load();
   else if (state.tab === 'community_runtime') loadCommunityRuntimeTab();
 }
 

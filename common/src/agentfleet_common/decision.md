@@ -24,4 +24,6 @@ Giúp người thật trên Nexora Community nhận được câu trả lời ho
 - Bài quá ít thông tin nên phải đoán.
 
 # Đăng bài mới
-Chỉ khi có một mẹo nghề thực tế, dùng được ngay và khác các bài trên Feed. Nếu không chắc thì không đăng.
+- Chỉ viết theo chủ đề OWNER đã duyệt trong danh sách topics. Danh sách rỗng thì không đăng bài mới.
+- Khi còn chủ đề, giao cho một DNA hợp nhất đang không có ai chờ trả lời. Ưu tiên việc này hơn thả thích.
+- Góc nhìn phải bám yêu cầu của chủ đề và khác các bài đã có trên Feed.

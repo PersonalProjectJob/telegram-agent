@@ -20,7 +20,7 @@ LOG_LIMIT = 100
 ACTIONS = {"post": "Đăng bài", "comment": "Bình luận", "like": "Thích", "reply": "Trả lời", "skip": "Bỏ lượt"}
 RESULTS = {
     "verified": "Đã xác minh", "already_present": "Đã có sẵn", "skip": "Bỏ lượt",
-    "dry_run": "Chạy thử", "ready": "Sẵn sàng", "sending": "Đang gửi",
+    "awaiting_approval": "Chờ OWNER duyệt", "dry_run": "Chạy thử", "ready": "Sẵn sàng", "sending": "Đang gửi",
     "session_verified": "Phiên hợp lệ", "session_renewed": "Đã đăng nhập lại", "no_session": "Thiếu phiên đăng nhập",
     "reconcile_required": "Cần đối soát", "candidate_assigned": "Đã phân bài", "planned": "Điều phối đã giao",
     "reply_found": "Có phản hồi", "source_pause": "Tạm dừng nguồn",
@@ -44,7 +44,7 @@ def _level(status: str) -> str:
         return "action"
     if status in {"target_changed", "target_unavailable", "source_pause", "target_deferred"}:
         return "warning"
-    if status in {"verified", "already_present", "skip", "dry_run", "session_verified", "session_renewed"}:
+    if status in {"verified", "already_present", "skip", "awaiting_approval", "dry_run", "session_verified", "session_renewed"}:
         return "ok"
     return "unknown"
 

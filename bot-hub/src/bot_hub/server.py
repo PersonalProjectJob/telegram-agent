@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import socket
 import sqlite3
 import threading
@@ -32,6 +33,7 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/agents.js": ("agents.js", "text/javascript; charset=utf-8"),
     "/static/models.js": ("models.js", "text/javascript; charset=utf-8"),
+    "/static/topics.js": ("topics.js", "text/javascript; charset=utf-8"),
     "/static/logins.js": ("logins.js", "text/javascript; charset=utf-8"),
     "/static/ai.js": ("ai.js", "text/javascript; charset=utf-8"),
     "/static/ai.css": ("ai.css", "text/css; charset=utf-8"),
@@ -255,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
 
         Neither does running, stopping or trying a bot: an emergency stop must not wait for a password."""
         data = payload if isinstance(payload, dict) else {}
+        if path == "/api/community/topics":  # a new draft changes nothing; an approved topic lets the bot write
+            return method != "POST" or data.get("state") != "draft"
         if path == "/api/community/login/connect":
             return bool(self.server.logins) and self.server.logins.saved(data.get("accounts"))
         if path == "/api/agents/connect":
@@ -467,6 +471,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
             return self._json(200, self.server.community_admin.get_decision())
+        if url.path == "/api/community/topics":
+            if self.server.community_admin is None:
+                return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
+            try:
+                return self._json(200, self.server.community_admin.get_topics())
+            except (OSError, sqlite3.Error):
+                return self._error(503, "Chưa đọc được sổ chủ đề. Hãy thử lại.")
         if url.path == "/api/community/actions/logs":
             mgmt = hub.config.management
             if not (mgmt.enabled and mgmt.community):
@@ -798,6 +809,24 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("community:decision", "decision.md", True,
                         f"Agent điều phối {'bật' if result['enabled'] else 'tắt'}, hướng dẫn {len(result['text'])} ký tự")
             return self._json(200, result)
+        found = re.fullmatch(r"/api/community/(topics|topic-settings|topic-posts)(?:/([1-9][0-9]{0,8}))?", path)
+        if found:
+            if self.server.community_admin is None:
+                return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
+            part, key = found[1], int(found[2]) if found[2] else None
+            target = part + (f"/{key}" if key else "")
+            try:
+                done = self.server.community_admin.change_topics(method, part, key, payload)
+            except KeyError as error:
+                return self._error(404, error.args[0])
+            except ValueError as error:
+                self._audit("community:topics", target, False, str(error))
+                return self._error(400, str(error))
+            except (OSError, sqlite3.Error):
+                self._audit("community:topics", target, False, "Lỗi ghi sổ chủ đề")
+                return self._error(503, "Máy chủ chưa lưu được. Hãy thử lại.")
+            self._audit("community:topics", target, True, done)
+            return self._json(200, self.server.community_admin.get_topics())
         if path == "/api/community/runtime" and method == "PUT":
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")

@@ -1,0 +1,266 @@
+"""The topics the owner approved for new Community posts, and every post written for them.
+
+Bot Hub writes topics and decisions, the bot writes posts. Both go through this file, so the rule "nothing is posted
+without the owner's approval" does not depend on the agent: `claim` is the last step before a post is sent.
+"""
+from contextlib import closing
+import datetime as dt
+from pathlib import Path
+import sqlite3
+import time
+
+FILE = "topics.sqlite3"
+KINDS = ("post", "video")  # no bot publishes video yet; those topics are only kept
+STATES = ("draft", "approved", "paused")
+TITLE, BRIEF, NOTE = 160, 4000, 300
+POST_TITLE, POST_TEXT = 120, 950  # what the Nexora form takes
+ATTEMPTS = 3
+VN = dt.timezone(dt.timedelta(hours=7))
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id=1), review INTEGER NOT NULL, daily INTEGER NOT NULL, gap INTEGER NOT NULL);
+INSERT OR IGNORE INTO settings VALUES (1, 1, 3, 4);
+CREATE TABLE IF NOT EXISTS topics (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
+  dnas TEXT NOT NULL, quota INTEGER NOT NULL, until TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, topic INTEGER NOT NULL, topic_title TEXT NOT NULL, dna TEXT NOT NULL,
+  title TEXT NOT NULL, text TEXT NOT NULL, category TEXT NOT NULL, state TEXT NOT NULL, auto INTEGER NOT NULL, created REAL NOT NULL,
+  sent REAL, attempts INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
+"""
+# Post states: waiting (for the owner), approved, sending, published, uncertain (sent, not confirmed), rejected, failed.
+SENT = "('sending','published','uncertain')"
+
+
+def _open(folder: Path) -> sqlite3.Connection:
+    path = Path(folder) / FILE
+    fresh = not path.exists()
+    db = sqlite3.connect(path, timeout=5, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    try:
+        if fresh:
+            path.chmod(0o600)
+        db.executescript(SCHEMA)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+class _Write:
+    """One immediate transaction, so that the Hub and the bot never decide on the same row at once."""
+
+    def __init__(self, folder):
+        self.db = _open(folder)
+
+    def __enter__(self):
+        try:
+            self.db.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            self.db.close()
+            raise
+        return self.db
+
+    def __exit__(self, kind, *_):
+        try:
+            self.db.execute("ROLLBACK" if kind else "COMMIT")
+        finally:
+            self.db.close()
+
+
+def _text(value, name, longest, lines=False, empty=False):
+    value = value.replace("\r\n", "\n").strip() if isinstance(value, str) else ""
+    if not lines:
+        value = " ".join(value.split())
+    if (not value and not empty) or len(value) > longest or "\0" in value:
+        raise ValueError(f"{name} cần từ {0 if empty else 1} đến {longest} ký tự.")
+    return value
+
+
+def _number(value, name, low, high):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{name} phải là số từ {low} đến {high}.")
+    return value
+
+
+def _names(row):
+    return [name for name in row["dnas"].split("\n") if name]
+
+
+def _settings(db):
+    row = db.execute("SELECT * FROM settings").fetchone()
+    return dict(review=bool(row["review"]), daily=row["daily"], gap=row["gap"])
+
+
+def _today(now):
+    return dt.datetime.fromtimestamp(now, VN)
+
+
+def _wait(db, now):
+    """Why no new post may be sent now, or an empty string."""
+    limits, today = _settings(db), _today(now)
+    start = today.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    if db.execute(f"SELECT count(*) FROM posts WHERE state IN {SENT} AND sent>=?", (start,)).fetchone()[0] >= limits["daily"]:
+        return "Đã đủ số bài mới trong ngày"
+    last = db.execute(f"SELECT max(sent) FROM posts WHERE state IN {SENT}").fetchone()[0]
+    if last is not None and now - last < limits["gap"] * 3600:
+        return f"Chưa đủ {limits['gap']} giờ từ bài mới gần nhất"
+    return ""
+
+
+def view(folder) -> dict:
+    with closing(_open(folder)) as db:
+        today = _today(time.time()).date().isoformat()
+        found = []
+        for row in db.execute("SELECT * FROM topics ORDER BY id DESC"):
+            counts = dict(db.execute("SELECT state, count(*) FROM posts WHERE topic=? GROUP BY state", (row["id"],)).fetchall())
+            published = counts.get("published", 0) + counts.get("uncertain", 0) + counts.get("sending", 0)
+            found.append(dict(id=row["id"], kind=row["kind"], title=row["title"], brief=row["brief"], dnas=_names(row), quota=row["quota"],
+                              until=row["until"], state=row["state"], published=published, waiting=counts.get("waiting", 0),
+                              approved=counts.get("approved", 0), full=published >= row["quota"], expired=bool(row["until"]) and row["until"] < today))
+        fields = "id, topic, topic_title, dna, title, text, category, state, auto, created, sent, note"
+        posts = [dict(row) for state in ("state IN ('waiting','approved','sending') ORDER BY id", "state NOT IN ('waiting','approved','sending') ORDER BY id DESC LIMIT 20")
+                 for row in db.execute(f"SELECT {fields} FROM posts WHERE {state}")]
+        return dict(settings=_settings(db), topics=found, posts=posts, wait=_wait(db, time.time()))
+
+
+def save_settings(folder, raw) -> None:
+    if not isinstance(raw, dict) or raw.keys() != {"review", "daily", "gap"} or not isinstance(raw["review"], bool):
+        raise ValueError("Cài đặt đăng bài không hợp lệ.")
+    daily, gap = _number(raw["daily"], "Số bài mỗi ngày", 1, 24), _number(raw["gap"], "Số giờ giữa hai bài", 0, 72)
+    with _Write(folder) as db:
+        db.execute("UPDATE settings SET review=?, daily=?, gap=?", (raw["review"], daily, gap))
+        if raw["review"]:  # written while no approval was needed and not sent yet
+            db.execute("UPDATE posts SET state='waiting', auto=0 WHERE state='approved' AND auto=1")
+
+
+def save_topic(folder, raw, known, key=None) -> int:
+    """`known`: the personas there are. Without a key a new topic."""
+    if not isinstance(raw, dict) or raw.keys() != {"kind", "title", "brief", "dnas", "quota", "until", "state"}:
+        raise ValueError("Dữ liệu chủ đề không hợp lệ.")
+    if raw["kind"] not in KINDS or raw["state"] not in STATES:
+        raise ValueError("Loại hoặc trạng thái chủ đề không hợp lệ.")
+    names = raw["dnas"]
+    if not isinstance(names, list) or not all(isinstance(name, str) and name in known for name in names):
+        raise ValueError("Danh sách DNA có tên không còn trong Personas.")
+    until = raw["until"]
+    try:
+        if until != "" and dt.date.fromisoformat(until).isoformat() != until:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("Hạn đăng không hợp lệ.") from None
+    values = (raw["kind"], _text(raw["title"], "Chủ đề", TITLE), _text(raw["brief"], "Yêu cầu", BRIEF, lines=True, empty=True),
+              "\n".join(dict.fromkeys(names)), _number(raw["quota"], "Số bài", 1, 50), until, raw["state"], time.time())
+    with _Write(folder) as db:
+        if key is None:
+            return db.execute("INSERT INTO topics (kind,title,brief,dnas,quota,until,state,updated) VALUES (?,?,?,?,?,?,?,?)", values).lastrowid
+        if not db.execute("UPDATE topics SET kind=?,title=?,brief=?,dnas=?,quota=?,until=?,state=?,updated=? WHERE id=?", (*values, key)).rowcount:
+            raise KeyError("Không tìm thấy chủ đề.")
+        return key
+
+
+def delete_topic(folder, key) -> None:
+    with _Write(folder) as db:
+        if not db.execute("DELETE FROM topics WHERE id=?", (key,)).rowcount:
+            raise KeyError("Không tìm thấy chủ đề.")
+        db.execute("UPDATE posts SET state='rejected', note='Chủ đề đã bị xóa' WHERE topic=? AND state IN ('waiting','approved')", (key,))
+
+
+def decide(folder, key, raw) -> str:
+    """The owner's word on one post: approve it, as written or changed, or reject it."""
+    if not isinstance(raw, dict) or raw.keys() != {"action", "title", "text", "note"} or raw["action"] not in ("approve", "reject"):
+        raise ValueError("Yêu cầu duyệt không hợp lệ.")
+    approve = raw["action"] == "approve"
+    note = _text(raw["note"], "Lý do", NOTE, empty=True)
+    if approve:
+        title, text = _text(raw["title"], "Tiêu đề", POST_TITLE), _text(raw["text"], "Nội dung", POST_TEXT, lines=True)
+    with _Write(folder) as db:
+        row = db.execute("SELECT state FROM posts WHERE id=?", (key,)).fetchone()
+        if row is None:
+            raise KeyError("Không tìm thấy bài.")
+        if row["state"] not in ("waiting", "approved", *(("failed",) if approve else ())):
+            raise ValueError("Bài này đã được gửi hoặc đã xử lý. Hãy tải lại trang.")
+        if approve:
+            db.execute("UPDATE posts SET state='approved', auto=0, attempts=0, title=?, text=?, note='' WHERE id=?", (title, text, key))
+        else:
+            db.execute("UPDATE posts SET state='rejected', note=? WHERE id=?", (note, key))
+    return "approved" if approve else "rejected"
+
+
+def _open_topics(db, now):
+    today = _today(now).date().isoformat()
+    return db.execute("""SELECT t.*, (SELECT count(*) FROM posts p WHERE p.topic=t.id AND p.state NOT IN ('rejected','failed')) AS used
+                         FROM topics t WHERE kind='post' AND state='approved' AND (until='' OR until>=?) ORDER BY id""", (today,)).fetchall()
+
+
+def offer(folder, now=None) -> list[dict]:
+    """Topics a new post may be written for now. Empty: no new post in this round."""
+    now = time.time() if now is None else now
+    with closing(_open(folder)) as db:
+        limits = _settings(db)
+        start = _today(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        sent = db.execute(f"SELECT count(*) FROM posts WHERE state IN {SENT} AND sent>=?", (start,)).fetchone()[0]
+        open_posts = db.execute("SELECT count(*) FROM posts WHERE state IN ('waiting','approved')").fetchone()[0]
+        if sent + open_posts >= limits["daily"] or not limits["review"] and _wait(db, now):
+            return []
+        return [dict(id=row["id"], title=row["title"], brief=row["brief"], dnas=_names(row),
+                     rejected=[f"{old['title']}: {old['note']}" for old in db.execute(
+                         "SELECT title, note FROM posts WHERE topic=? AND state='rejected' AND note!='' ORDER BY id DESC LIMIT 3", (row["id"],))])
+                for row in _open_topics(db, now) if row["used"] < row["quota"]]
+
+
+def written(folder) -> list[dict]:
+    """Earlier posts, for the duplicate check."""
+    with closing(_open(folder)) as db:
+        return [dict(row) for row in db.execute(
+            "SELECT dna, title, title || char(10) || text AS text FROM posts WHERE state NOT IN ('rejected','failed') ORDER BY id DESC LIMIT 30")]
+
+
+def add(folder, topic, dna, title, text, category) -> tuple[int, str]:
+    """Keeps a checked post. `waiting` for the owner, or `approved` when the switch lets checked posts through."""
+    with _Write(folder) as db:
+        row = next((row for row in _open_topics(db, time.time()) if row["id"] == topic), None)
+        if row is None or row["used"] >= row["quota"]:
+            raise RuntimeError("Chủ đề không còn được duyệt hoặc đã đủ bài")
+        state = "waiting" if _settings(db)["review"] else "approved"
+        key = db.execute("INSERT INTO posts (topic,topic_title,dna,title,text,category,state,auto,created) VALUES (?,?,?,?,?,?,?,?,?)",
+                         (topic, row["title"], dna, title, text, category, state, state == "approved", time.time())).lastrowid
+        return key, state
+
+
+def due(folder, dnas, now=None) -> dict | None:
+    """The oldest approved post one of these personas may send now."""
+    now = time.time() if now is None else now
+    with closing(_open(folder)) as db:
+        if _wait(db, now):
+            return None
+        for row in db.execute("SELECT p.* FROM posts p JOIN topics t ON t.id=p.topic WHERE p.state='approved' AND t.state='approved' ORDER BY p.id"):
+            if row["dna"] in dnas:
+                return dict(row)
+    return None
+
+
+def claim(folder, key, title, text, now=None) -> str:
+    """The last step before sending. An empty string allows it, anything else is the reason to hold it."""
+    now = time.time() if now is None else now
+    with _Write(folder) as db:
+        row = db.execute("SELECT p.*, t.state AS topic_state FROM posts p LEFT JOIN topics t ON t.id=p.topic WHERE p.id=?", (key,)).fetchone()
+        if row is None or row["state"] != "approved" or row["auto"] and _settings(db)["review"]:
+            return "Bài chưa được OWNER duyệt"
+        if row["topic_state"] != "approved":
+            return "Chủ đề đang tạm dừng"
+        if (row["title"], row["text"]) != (title, text):
+            return "OWNER đã sửa bài, bản mới sẽ gửi ở lượt sau"
+        reason = _wait(db, now)
+        if not reason:
+            db.execute("UPDATE posts SET state='sending', sent=? WHERE id=?", (now, key))
+        return reason
+
+
+def settle(folder, key, status) -> None:
+    """What became of a post, from the status of its persona."""
+    with _Write(folder) as db:
+        if status in ("verified", "already_present"):
+            db.execute("UPDATE posts SET state='published', sent=coalesce(sent,?) WHERE id=? AND state IN ('approved','sending','uncertain')", (time.time(), key))
+        elif status == "reconcile_required":
+            db.execute("UPDATE posts SET state='uncertain' WHERE id=? AND state='sending'", (key,))
+        elif status in ("publish_error", "identity_error", "target_unavailable"):  # nothing was sent; try again in a later round
+            db.execute("UPDATE posts SET attempts=attempts+1 WHERE id=? AND state='approved'", (key,))
+            db.execute("UPDATE posts SET state='failed', note='Không gửi được sau nhiều lần thử' WHERE id=? AND state='approved' AND attempts>=?", (key, ATTEMPTS))
