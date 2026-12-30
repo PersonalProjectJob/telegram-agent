@@ -84,10 +84,10 @@ option { background: var(--bg); color: var(--fg); }
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   select::picker-icon {
-    content: ""; flex: none; width: 8px; height: 8px; margin: 0 2px 4px auto;
-    border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+    content: ""; flex: none; width: 16px; height: 16px; margin-left: auto;
+    background: var(--fg-muted); mask: url("/static/chevron.svg") center / contain no-repeat; transition: rotate .15s;
   }
-  select:open::picker-icon { margin-block: 4px 0; transform: rotate(225deg); }
+  select:open::picker-icon { rotate: 180deg; }
   select:open { border-color: var(--link); outline: 3px solid var(--selected); outline-offset: 0; }
   select::picker(select) {
     box-sizing: border-box; min-width: anchor-size(width); max-width: calc(100vw - 24px);
@@ -102,7 +102,10 @@ option { background: var(--bg); color: var(--fg); }
     background: transparent; border-radius: 10px; white-space: normal; overflow-wrap: anywhere;
     cursor: pointer;
   }
-  select option::checkmark { order: 1; margin-left: auto; color: var(--link); }
+  select option::checkmark {
+    content: ""; order: 1; flex: none; width: 16px; height: 16px; margin-left: auto;
+    background: var(--link); mask: url("/static/check.svg") center / contain no-repeat;
+  }
   select option:enabled:hover { background: var(--muted); }
   select option:checked { background: var(--selected); color: var(--link); font-weight: 600; }
   select option:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }

@@ -1842,7 +1842,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   const anyDialog = document.querySelector('dialog[open]');
-  if (event.key === 'Escape' && state.bot && !state.admin && !anyDialog && !event.target.matches('input, select, textarea')) back();
+  if (event.key === 'Escape' && state.bot && !state.admin && !anyDialog && !event.target.matches('input, select, option, textarea')) back();
 });
 window.addEventListener('popstate', () => {
   if ($('content-dialog').open) $('content-dialog').close();
