@@ -1432,6 +1432,31 @@ def run(args):
             return
         except Exception:
             prod.emit("content_queue_error")
+        try:
+            reels_root = prod.BASE / "reels"
+            if (reels_root / "reels.sqlite3").is_file():
+                from .reel_queue import process_approved
+                guard()
+                with watch_source("reel-publish"):
+                    process_approved(
+                        reels_root,
+                        roster,
+                        prod_dir=prod.BASE,
+                        on_verified=lambda account, reel, _outcome: report(
+                            "reel-publish",
+                            account,
+                            "verified",
+                            action="reel",
+                            title=reel.get("title") or reel.get("topic_source", ""),
+                            target_id=reel.get("published_id") or None,
+                            reason=reel.get("published_url") or "",
+                            author=account.get("display_name") or account["dna"],
+                        ),
+                    )
+        except SourcePause:
+            return
+        except Exception:
+            prod.emit("reel_queue_error")
     now = prod.now()
     if args.start_now:
         window, allow_new = now.strftime("%Y%m%d-%H%M") + "-start", True

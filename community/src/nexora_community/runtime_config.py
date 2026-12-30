@@ -10,6 +10,7 @@ from uuid import UUID
 from . import paths
 
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
+REEL_VIDEO_PROVIDERS = ("veo", "kling", "seedance", "mock")
 
 DEFAULTS = {
     "parallel": 5,
@@ -23,6 +24,11 @@ DEFAULTS = {
         "7accba8f-23e2-43ff-aa20-19c766f5db10": "Cần mua số lượng lớn iPad, iMac, máy tính và iPhone cũ",
         "d82a70a0-439c-4a8d-8e11-a28a29393d14": "Ra mắt NEXORA Community",
     },
+    "reel_enabled": False,
+    "reel_max_pending": 5,
+    "reel_max_per_day": 2,
+    "reel_storage_limit_mb": 5120,
+    "reel_video_provider": "veo",
 }
 
 BOUNDS = {
@@ -31,6 +37,9 @@ BOUNDS = {
     "reply_cooldown_minutes": (5, 1440),
     "activity_lookback_hours": (1, 168),
     "feed_pages": (1, 12),
+    "reel_max_pending": (1, 30),
+    "reel_max_per_day": (1, 20),
+    "reel_storage_limit_mb": (256, 51200),
 }
 
 
@@ -57,6 +66,11 @@ def load_runtime_config(path: Path | None = None) -> dict:
         "agy_model": DEFAULTS["agy_model"],
         "priority_dnas": list(DEFAULTS["priority_dnas"]),
         "comment_disabled_posts": dict(DEFAULTS["comment_disabled_posts"]),
+        "reel_enabled": DEFAULTS["reel_enabled"],
+        "reel_max_pending": DEFAULTS["reel_max_pending"],
+        "reel_max_per_day": DEFAULTS["reel_max_per_day"],
+        "reel_storage_limit_mb": DEFAULTS["reel_storage_limit_mb"],
+        "reel_video_provider": DEFAULTS["reel_video_provider"],
     }
     target = Path(path) if path is not None else paths.runtime_config_path()
     if not target.is_file():
@@ -95,5 +109,12 @@ def load_runtime_config(path: Path | None = None) -> dict:
             if uid and isinstance(label, str):
                 cleaned[uid] = label.strip()[:200]
         cfg["comment_disabled_posts"] = cleaned
+
+    if isinstance(raw.get("reel_enabled"), bool):
+        cfg["reel_enabled"] = raw["reel_enabled"]
+
+    provider = raw.get("reel_video_provider")
+    if isinstance(provider, str) and provider.strip() in REEL_VIDEO_PROVIDERS:
+        cfg["reel_video_provider"] = provider.strip()
 
     return cfg

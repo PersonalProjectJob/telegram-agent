@@ -11,7 +11,7 @@ import sqlite3
 import time
 
 FILE = "topics.sqlite3"
-KINDS = ("post", "video")  # no bot publishes video yet; those topics are only kept
+KINDS = ("post", "video")  # post -> text posts in `posts`; video -> Reel drafts in `reels.sqlite3`
 STATES = ("draft", "approved", "paused")  # and "proposed": filled in from a trend by trends.fill, waiting for the owner
 TITLE, BRIEF, NOTE = 160, 4000, 300
 POST_TITLE, POST_TEXT = 120, 950  # what the Nexora form takes
@@ -117,17 +117,26 @@ def _wait(db, now):
     return ""
 
 
-def view(folder) -> dict:
+def view(folder, video_counts: dict[int, dict[str, int]] | None = None) -> dict:
     with closing(_open(folder)) as db:
         today = _today(time.time()).date().isoformat()
         found = []
+        v_map = video_counts or {}
         for row in db.execute("SELECT * FROM topics ORDER BY id DESC"):
-            counts = dict(db.execute("SELECT state, count(*) FROM posts WHERE topic=? GROUP BY state", (row["id"],)).fetchall())
-            published = counts.get("published", 0) + counts.get("uncertain", 0) + counts.get("sending", 0)
+            if row["kind"] == "video" and row["id"] in v_map:
+                vc = v_map[row["id"]]
+                published = int(vc.get("published", 0))
+                waiting = int(vc.get("waiting", 0))
+                approved = int(vc.get("approved", 0))
+            else:
+                counts = dict(db.execute("SELECT state, count(*) FROM posts WHERE topic=? GROUP BY state", (row["id"],)).fetchall())
+                published = counts.get("published", 0) + counts.get("uncertain", 0) + counts.get("sending", 0)
+                waiting = counts.get("waiting", 0)
+                approved = counts.get("approved", 0)
             found.append(dict(id=row["id"], kind=row["kind"], title=row["title"], brief=row["brief"], dnas=_names(row), quota=row["quota"],
                               until=row["until"], state=row["state"], trend=row["trend"], facts=json.loads(row["facts"]), trouble=row["trouble"],
-                              gave_up=row["tries"] >= ATTEMPTS, published=published, waiting=counts.get("waiting", 0),
-                              approved=counts.get("approved", 0), full=published >= row["quota"], expired=bool(row["until"]) and row["until"] < today))
+                              gave_up=row["tries"] >= ATTEMPTS, published=published, waiting=waiting,
+                              approved=approved, full=published >= row["quota"], expired=bool(row["until"]) and row["until"] < today))
         fields = "id, topic, topic_title, dna, title, text, category, state, auto, created, sent, note"
         posts = [dict(row) for state in ("state IN ('waiting','approved','sending') ORDER BY id", "state NOT IN ('waiting','approved','sending') ORDER BY id DESC LIMIT 20")
                  for row in db.execute(f"SELECT {fields} FROM posts WHERE {state}")]
@@ -205,6 +214,84 @@ def _open_topics(db, now):
                          FROM topics t WHERE kind='post' AND state='approved' AND (until='' OR until>=?) ORDER BY id""", (today,)).fetchall()
 
 
+def _video_used_counts(folder: Path) -> dict[int, int]:
+    reels_db = Path(folder) / "reels" / "reels.sqlite3"
+    if not reels_db.is_file():
+        return {}
+    try:
+        with closing(sqlite3.connect(reels_db, timeout=5)) as db:
+            rows = db.execute(
+                "SELECT topic_id, COUNT(*) FROM reels WHERE topic_id IS NOT NULL AND status NOT IN ('rejected','generation_failed') GROUP BY topic_id"
+            ).fetchall()
+        return {int(row[0]): int(row[1]) for row in rows}
+    except (OSError, sqlite3.Error, ValueError):
+        return {}
+
+
+def get_topic(folder, key: int) -> dict | None:
+    """Return one topic row by id (any kind/state), or None if deleted."""
+    if type(key) is not int or key <= 0:
+        return None
+    with closing(_open(folder)) as db:
+        row = db.execute("SELECT * FROM topics WHERE id=?", (key,)).fetchone()
+        if row is None:
+            return None
+        return dict(
+            id=row["id"],
+            kind=row["kind"],
+            title=row["title"],
+            brief=row["brief"],
+            dnas=_names(row),
+            quota=row["quota"],
+            until=row["until"],
+            state=row["state"],
+            trend=row["trend"],
+            facts=json.loads(row["facts"]),
+            trouble=row["trouble"],
+            gave_up=row["tries"] >= ATTEMPTS,
+        )
+
+
+def offer_video(
+    folder,
+    *,
+    used_by_topic: dict[int, int] | None = None,
+    rejected_by_topic: dict[int, list[str]] | None = None,
+    require_sources: bool = True,
+    now=None,
+) -> list[dict]:
+    """Approved `kind='video'` topics with remaining quota, unexpired, and verified sources when required."""
+    now = time.time() if now is None else now
+    today = _today(now).date().isoformat()
+    used_map = used_by_topic if used_by_topic is not None else _video_used_counts(Path(folder))
+    rej_map = rejected_by_topic or {}
+    with closing(_open(folder)) as db:
+        rows = db.execute(
+            "SELECT * FROM topics WHERE kind='video' AND state='approved' AND (until='' OR until>=?) ORDER BY id",
+            (today,),
+        ).fetchall()
+    offered = []
+    for row in rows:
+        used = int(used_map.get(row["id"], 0))
+        if used >= row["quota"]:
+            continue
+        if require_sources and not (row["trend"] or row["facts"] != "[]"):
+            continue
+        offered.append(dict(
+            id=row["id"],
+            title=row["title"],
+            brief=row["brief"],
+            dnas=_names(row),
+            quota=row["quota"],
+            used=used,
+            until=row["until"],
+            trend=row["trend"],
+            facts=json.loads(row["facts"]),
+            rejected=list(rej_map.get(row["id"], ()))[:3],
+        ))
+    return offered
+
+
 def offer(folder, now=None) -> list[dict]:
     """Topics a new post may be written for now. Empty: no new post in this round."""
     now = time.time() if now is None else now
@@ -221,12 +308,24 @@ def offer(folder, now=None) -> list[dict]:
                 for row in _open_topics(db, now) if row["used"] < row["quota"] and (row["trend"] or row["facts"] != "[]")]
 
 
-def unsourced(folder) -> list[dict]:
-    """The owner's topics that still get a post and have no sources, or old ones."""
+def unsourced(folder, *, video_used: dict[int, int] | None = None) -> list[dict]:
+    """The owner's approved topics (post or video) that still have quota and have no sources, or old ones."""
     now = time.time()
+    today = _today(now).date().isoformat()
+    v_used = video_used if video_used is not None else _video_used_counts(Path(folder))
     with closing(_open(folder)) as db:
-        return [dict(id=row["id"], title=row["title"], brief=row["brief"]) for row in _open_topics(db, now)
-                if not row["trend"] and row["used"] < row["quota"] and row["tries"] < ATTEMPTS and now - row["sought"] > STALE]
+        rows = db.execute(
+            """SELECT t.*, (SELECT count(*) FROM posts p WHERE p.topic=t.id AND p.state NOT IN ('rejected','failed')) AS post_used
+               FROM topics t WHERE kind IN ('post','video') AND state='approved' AND trend=0
+               AND (until='' OR until>=?) AND tries<? AND ? - sought > ? ORDER BY id""",
+            (today, ATTEMPTS, now, STALE),
+        ).fetchall()
+    found = []
+    for row in rows:
+        used = int(v_used.get(row["id"], 0)) if row["kind"] == "video" else int(row["post_used"])
+        if used < row["quota"]:
+            found.append(dict(id=row["id"], kind=row["kind"], title=row["title"], brief=row["brief"]))
+    return found
 
 
 def source(folder, topic, facts, trouble="") -> None:

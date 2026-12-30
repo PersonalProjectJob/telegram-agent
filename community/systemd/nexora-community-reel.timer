@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Nexora Community Reel Studio draft generation on agent-63
+
+[Timer]
+OnCalendar=*-*-* 08,14,20:00:00 Asia/Ho_Chi_Minh
+Persistent=false
+Unit=nexora-community-reel.service
+
+[Install]
+WantedBy=timers.target

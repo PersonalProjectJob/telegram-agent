@@ -31,9 +31,12 @@ def main(argv: list[str] | None = None) -> int:
     run_cmd = sub.add_parser("runner", help="Sign a persona in to Nexora")
     run_cmd.add_argument("args", nargs=argparse.REMAINDER)
 
+    reels_cmd = sub.add_parser("reels", help="Plan, generate, inspect, prune, or publish Community Reels")
+    reels_cmd.add_argument("args", nargs=argparse.REMAINDER)
+
     # argparse.REMAINDER rejects a leading option such as `rotation --audit`.
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) > 1 and args[0] in {"rotation", "runner"} and args[1] != "--":
+    if len(args) > 1 and args[0] in {"rotation", "runner", "reels"} and args[1] != "--":
         args.insert(1, "--")
     opts = parser.parse_args(args)
     if getattr(opts, "args", None) and opts.args[0] == "--":
@@ -70,6 +73,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import runner
 
         return runner.main(opts.args)
+    if opts.command == "reels":
+        from . import reel_studio
+
+        return reel_studio.main(opts.args)
     return 2
 
 

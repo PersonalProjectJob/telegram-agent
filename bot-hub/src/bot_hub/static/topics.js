@@ -99,9 +99,9 @@ const TopicsTab = (() => {
       : [['Lưu', '', save(topic.state, 'Đã lưu chủ đề.')], ['Lưu và duyệt', 'primary', save('approved', 'Đã duyệt chủ đề.')]];
     dialogOf(topic?.id ? 'Sửa chủ đề' : 'Thêm chủ đề', [
       field('tp-title', 'Chủ đề *', title),
-      field('tp-kind', 'Loại', type, 'Chủ đề Video mới chỉ được lưu sẵn, chưa có bot đăng video.'),
-      field('tp-brief', 'Yêu cầu (Markdown)', brief, 'Bot phải theo các yêu cầu này khi viết.'),
-      el('div', { class: 'form-grid' }, field('tp-quota', 'Số bài', quota), field('tp-until', 'Hạn đăng', until, 'Để trống nếu không giới hạn.')),
+      field('tp-kind', 'Loại', type, 'Bài viết đăng dạng text. Video tạo bản nháp Reel 9:16 theo yêu cầu + nguồn kiểm chứng và chờ bạn duyệt ở tab Reels.'),
+      field('tp-brief', 'Yêu cầu (Markdown)', brief, 'Ghi rõ ý bắt buộc có, điều cấm, link nguồn, ngôn ngữ nói và phụ đề (với Video).'),
+      el('div', { class: 'form-grid' }, field('tp-quota', 'Số bài / video', quota), field('tp-until', 'Hạn đăng', until, 'Để trống nếu không giới hạn.')),
       el('div', { class: 'field', role: 'group', 'aria-label': 'DNA được đăng' }, el('b', null, 'DNA được đăng'),
         el('span', { class: 'hint' }, 'Không chọn ai thì Agent tự chọn.'), el('div', { class: 'check-grid' }, boxes)),
     ], actions);
@@ -142,25 +142,30 @@ const TopicsTab = (() => {
   }
 
   const link = (url) => el('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow' }, new URL(url).hostname.replace(/^www\./, ''));
-  /* The owner's topics that still wait for the first search. */
-  const seeking = (topic) => topic.kind === 'post' && topic.state === 'approved' && !topic.trend && !topic.full && !topic.expired
+  /* The owner's topics (post or video) that still wait for the first search. */
+  const seeking = (topic) => ['post', 'video'].includes(topic.kind) && topic.state === 'approved' && !topic.trend && !topic.full && !topic.expired
     && !topic.facts.length && !topic.trouble;
   const factList = (facts) => el('details', { class: 'facts' },
     el('summary', null, `${facts.length} dữ kiện từ ${new Set(facts.map((fact) => new URL(fact.url).hostname)).size} nguồn`),
     el('ul', null, facts.map((fact) => el('li', { dir: 'auto' }, fact.text, ' ', link(fact.url), fact.checked ? null : ' (link do AI đưa ra, chưa kiểm chứng)'))));
 
   function sources(topic) {
-    if (topic.kind !== 'post' || topic.state !== 'approved' || topic.trend) return null;
+    if (!['post', 'video'].includes(topic.kind) || topic.state !== 'approved' || topic.trend) return null;
     const again = () => button('Tìm lại nguồn', () => attempt(`topics/${topic.id}`, 'POST', { action: 'research' }, 'Đang tìm nguồn.'));
     if (topic.facts.length) return factList(topic.facts);
     if (topic.full || topic.expired) return null;
-    if (!topic.trouble) return el('p', { class: 'muted' }, 'Đang tìm nguồn… Agent chỉ viết bài khi đã có nguồn.');
+    if (!topic.trouble) {
+      return el('p', { class: 'muted' }, topic.kind === 'video'
+        ? 'Đang tìm nguồn… Agent chỉ tạo video khi đã có nguồn.'
+        : 'Đang tìm nguồn… Agent chỉ viết bài khi đã có nguồn.');
+    }
     return el('div', { class: 'toolbar' }, el('span', { class: 'error-text' }, `Chưa tìm được nguồn: ${PROBLEM[topic.trouble] || 'lỗi không rõ'}. `
       + (topic.gave_up ? 'Hãy thêm link hoặc viết rõ hơn trong yêu cầu.' : 'Bot sẽ thử lại trong giờ tới.')), again());
   }
 
   function topicCard(topic) {
     const proposed = topic.state === 'proposed';
+    const isVideo = topic.kind === 'video';
     const from = data.trending.countries[data.trending.origin[topic.trend]];
     const set = (status, done) => () => attempt(`topics/${topic.id}`, 'PUT',
       { kind: topic.kind, title: topic.title, brief: topic.brief, dnas: topic.dnas, quota: topic.quota, until: topic.until, state: status }, done);
@@ -172,13 +177,15 @@ const TopicsTab = (() => {
           el('div', { class: 'persona-meta' },
             from ? el('span', null, `Từ xu hướng tại ${from}`) : null,
             proposed ? null : el('span', null, `Đã đăng ${topic.published}/${topic.quota}`),
-            topic.waiting ? el('span', null, `${topic.waiting} bài chờ duyệt`) : null,
+            topic.waiting ? el('span', null, `${topic.waiting} ${isVideo ? 'video' : 'bài'} chờ duyệt`) : null,
+            isVideo && topic.approved ? el('span', null, `${topic.approved} chờ đăng`) : null,
             el('span', null, topic.dnas.length ? `DNA: ${topic.dnas.join(', ')}` : 'DNA: Agent tự chọn'),
             el('span', null, topic.until ? `Đến ${day(topic.until)}` : 'Không giới hạn thời gian'))),
         el('div', { class: 'persona-actions' },
+          isVideo && typeof openBotTab === 'function' ? button('Xem Reels', () => openBotTab('reels')) : null,
           topic.state === 'approved' ? button('Tạm dừng', set('paused', 'Đã tạm dừng chủ đề.')) : button('Duyệt', set('approved', 'Đã duyệt chủ đề.'), 'primary'),
           button('Sửa', () => editTopic(topic)),
-          proposed ? button('Từ chối', refuseTopic(topic), 'danger') : button('Xóa', () => askConfirm('Xóa chủ đề', `Xóa "${topic.title}"? Các bài đang chờ của chủ đề này sẽ bị hủy. Bài đã đăng vẫn còn trên Nexora.`, 'Xóa', true,
+          proposed ? button('Từ chối', refuseTopic(topic), 'danger') : button('Xóa', () => askConfirm('Xóa chủ đề', `Xóa "${topic.title}"? Các ${isVideo ? 'video Reel' : 'bài'} đang chờ của chủ đề này sẽ bị hủy. Nội dung đã đăng vẫn còn trên Nexora.`, 'Xóa', true,
             () => attempt(`topics/${topic.id}`, 'DELETE', {}, 'Đã xóa chủ đề.')), 'danger'))),
       topic.brief ? el('p', { class: 'topic-text', dir: 'auto' }, topic.brief) : null,
       sources(topic));
@@ -373,5 +380,9 @@ const TopicsTab = (() => {
     }
   }
 
-  return { load };
+  function setKind(nextKind) {
+    kind = Object.prototype.hasOwnProperty.call(KIND, nextKind) ? nextKind : '';
+  }
+
+  return { load, setKind };
 })();
