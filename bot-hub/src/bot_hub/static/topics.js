@@ -431,5 +431,5 @@ const TopicsTab = (() => {
     kind = Object.prototype.hasOwnProperty.call(KIND, nextKind) ? nextKind : '';
   }
 
-  return { load, setKind };
+  return { load, setKind, dialogOf };
 })();

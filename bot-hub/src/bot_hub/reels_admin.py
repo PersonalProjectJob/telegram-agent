@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from agentfleet_common import reel_qc_rules
+from agentfleet_common import reel_qc_rules, spend, topics
 from agentfleet_common.reels_store import ARTIFACT_FILENAMES, ReelStore, ReelStoreError
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -96,6 +96,7 @@ class ReelsAdmin:
         meta = _read_json_safe(self.store.resolve_artifact(reel_id, "meta"))
         ux = _read_json_safe(self.store.resolve_artifact(reel_id, "ux_report"))
         enriched = dict(item)
+        written = enriched.pop("script", None)
         enriched["qc_summary"] = _summarize_qc(meta)
         enriched["video_url"] = f"/api/community/reels/{reel_id}/video" if item.get("has_video") else None
         enriched["poster_url"] = f"/api/community/reels/{reel_id}/poster" if item.get("has_poster") else None
@@ -106,7 +107,9 @@ class ReelsAdmin:
             else None
         )
         if include_full:
-            enriched["script"] = meta.get("script") if isinstance(meta, dict) else None
+            enriched["script"] = written or (meta.get("script") if isinstance(meta, dict) else None)
+            seconds = (enriched["script"] or {}).get("duration_sec")
+            enriched["clip_usd"] = self._price(seconds) if type(seconds) is int else None
             enriched["plan_reason"] = str(meta.get("plan_reason") or "") if isinstance(meta, dict) else ""
             enriched["qc_report"] = meta.get("qc_report") if isinstance(meta, dict) else None
             enriched["ux_report"] = ux
@@ -118,6 +121,30 @@ class ReelsAdmin:
                 "steps": len(ux.get("steps") or []),
             }
         return enriched
+
+    @staticmethod
+    def _price(seconds: int) -> float:
+        """About what a video costs. The cap of the key holds more than this back until the real price is known."""
+        _, _, tokens, each = spend.MEDIA["gemini-omni-1.2-flash"]
+        return round(seconds * each * tokens / 1_000_000, 2)
+
+    def video_topics(self) -> list[dict]:
+        """What the owner may ask a Reel for: approved topics with room left."""
+        counts = self.store.topic_counts()
+        found = topics.offer_video(self.prod_dir, used_by_topic={key: row["used"] for key, row in counts.items()}, require_sources=False)
+        return [dict(id=row["id"], title=row["title"], brief=row["brief"], dnas=row["dnas"], sources=len(row["facts"])) for row in found]
+
+    def draft(self, payload: object, accounts: list[dict]) -> dict:
+        """The owner asks for one Reel. Only its script is written until they approve that."""
+        data = payload if isinstance(payload, dict) else {}
+        topic = next((row for row in self.video_topics() if type(data.get("topic_id")) is int and row["id"] == data["topic_id"]), None)
+        if topic is None:
+            raise ReelStoreError("Chủ đề Video này chưa được duyệt, đã hết hạn hoặc đã đủ số Reel.", status=409)
+        account = next((row for row in accounts if row["dna"] == data.get("dna")), None)
+        if account is None or topic["dnas"] and account["dna"] not in topic["dnas"]:
+            raise ReelStoreError("DNA này không được giao chủ đề đã chọn.", status=400)
+        return self.store.create_draft(dna=account["dna"], actor_email=account["email"], topic_id=topic["id"], topic_source=topic["title"],
+                                       slot="owner", plan_reason="OWNER yêu cầu", request=data.get("request") or "")
 
     def list_reels(
         self,
@@ -170,6 +197,16 @@ class ReelsAdmin:
             hashtags=data.get("hashtags") if "hashtags" in data else None,
             review_note=str(data.get("review_note") or ""),
         )
+        return self.get_detail(reel_id)
+
+    def approve_script(self, reel_id: str, payload: object) -> dict:
+        data, rev = self._require_revision(payload)
+        self.store.approve_script(reel_id, revision=rev, **{key: data[key] for key in ("title", "caption", "hashtags", "video_prompt") if key in data})
+        return self.get_detail(reel_id)
+
+    def revise(self, reel_id: str, payload: object) -> dict:
+        data, rev = self._require_revision(payload)
+        self.store.revise(reel_id, revision=rev, request=data.get("request"))
         return self.get_detail(reel_id)
 
     def reject(self, reel_id: str, payload: object) -> dict:

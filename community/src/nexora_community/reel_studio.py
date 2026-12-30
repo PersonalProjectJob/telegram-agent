@@ -1,5 +1,6 @@
 """Hybrid Reel Studio: Agent scriptwriting + content moderation + video model + FFmpeg post-process.
 
+The script stops at `script_review` first. Only a script the owner approved goes to the paid video model, unchanged.
 Every produced Reel stops at `pending_review` in local `ReelStore` for Admin approval on Bot Hub.
 """
 
@@ -13,6 +14,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
+
+try:
+    import fcntl
+except ImportError:  # Windows, where only the tests run
+    fcntl = None
 
 from agentfleet_common import reel_qc_rules, topics
 from agentfleet_common.reels_store import ReelStore
@@ -43,6 +49,8 @@ def build_script_prompt(
     qc_rules: str = "",
     facts: list[dict] | tuple[dict, ...] = (),
     rejected: list[str] | tuple[str, ...] = (),
+    request: str = "",
+    previous: dict | None = None,
 ) -> str:
     profile = account.get("profile") or {}
     clean_facts = [
@@ -60,6 +68,15 @@ def build_script_prompt(
         "du_kien": clean_facts,
         "rejected_notes": list(rejected)[:3],
     }
+    if previous:
+        payload["kich_ban_truoc"] = {key: previous[key] for key in ("scenes", *sorted(SCRIPT_KEYS), "subtitles") if key in previous}
+    request_block = (
+        "Yêu cầu của OWNER cho riêng clip này, dòng dưới mới hơn và được ưu tiên hơn dòng trên, đứng trên góc nhìn và mọi gợi ý khác:\n"
+        f"<yeu_cau_clip>\n{request.strip()}\n</yeu_cau_clip>\n"
+        + ("`kich_ban_truoc` là bản OWNER vừa xem và chưa đồng ý: sửa đúng phần OWNER nêu, giữ phần còn lại nếu vẫn hợp.\n" if previous else "")
+        if request.strip()
+        else ""
+    )
     brief_block = (
         f"Yêu cầu bắt buộc của OWNER (Markdown):\n<yeu_cau_owner>\n{brief.strip()}\n</yeu_cau_owner>\n"
         if brief.strip()
@@ -79,7 +96,13 @@ def build_script_prompt(
     return (
         f"Bạn soạn kịch bản video ngắn dọc 9:16 (Reel) cho nhân vật DNA {account['dna']} trên Nexora Community.\n"
         f"{brief_block}"
+        f"{request_block}"
         f"{facts_rule}"
+        "OWNER không đọc tiếng Anh và sẽ duyệt kịch bản trước khi clip được tạo, nên phải ghi bằng tiếng Việt:\n"
+        "- `scenes`: 1–6 phần tử theo thứ tự thời gian, phủ hết clip, mỗi phần tử gồm `start`, `end` (giây) và `what` (tối đa 300 ký tự: "
+        "người xem thấy và nghe gì). Phải khớp hoàn toàn với `video_prompt`, không hứa điều `video_prompt` không có.\n"
+        "- `checks`: mỗi yêu cầu của OWNER một phần tử gồm `ask` (yêu cầu) và `how` (clip đáp ứng ra sao, hoặc nói thẳng là chưa làm được và vì sao). "
+        "Tối đa 8, mỗi trường tối đa 200 ký tự, rỗng nếu OWNER không nêu yêu cầu.\n"
         "Yêu cầu đa ngôn ngữ & phụ đề theo chủ đề và `<yeu_cau_owner>`:\n"
         "- Xác định ngôn ngữ chính (`language`, vd: 'vi', 'en', 'vi+en', 'es'...) và ngôn ngữ phụ đề (`subtitle_language`) "
         "theo đúng chủ đề và yêu cầu của Owner (mặc định 'vi' nếu chủ đề tiếng Việt và Owner không chỉ định ngôn ngữ khác).\n"
@@ -97,7 +120,7 @@ def build_script_prompt(
         f"{rules_block}"
         f"{agy.CONTENT_POLICY}\n"
         "Không gọi công cụ. Chỉ trả đúng một JSON object có các khóa: "
-        "thinking, language, subtitle_language, subtitles, title, caption, hashtags, hook_text, duration_sec, video_prompt, negative_prompt.\n"
+        "thinking, scenes, checks, language, subtitle_language, subtitles, title, caption, hashtags, hook_text, duration_sec, video_prompt, negative_prompt.\n"
         "DỮ LIỆU: " + json.dumps(payload, ensure_ascii=False)
     )
 
@@ -145,6 +168,21 @@ def validate_script(raw: object) -> dict:
                 continue
             subtitles.append({"start": round(start, 2), "end": round(end, 2), "text": cue_text})
 
+    scenes = []
+    for scene in raw.get("scenes") if isinstance(raw.get("scenes"), list) else []:
+        what = " ".join(str(scene.get("what") or "").split())[:300] if isinstance(scene, dict) else ""
+        if not what or len(scenes) == 6:
+            continue
+        try:
+            start, end = max(0.0, float(scene.get("start", 0))), min(float(duration), float(scene.get("end", duration)))
+        except (TypeError, ValueError):
+            start, end = 0.0, float(duration)
+        scenes.append({"start": round(start, 1), "end": round(max(start, end), 1), "what": what})
+    if not scenes:  # the owner could not tell what they approve
+        raise ValueError("invalid_reel_script_scenes")
+    checks = [{"ask": " ".join(str(c.get("ask") or "").split())[:200], "how": " ".join(str(c.get("how") or "").split())[:200]}
+              for c in (raw.get("checks") if isinstance(raw.get("checks"), list) else [])[:8] if isinstance(c, dict) and c.get("ask")]
+
     # Enforce vertical 9:16 portrait framing & no watermarks/logos while preserving subtitle instructions.
     low_prompt = video_prompt.lower()
     if "9:16" not in low_prompt and "no watermark" not in low_prompt:
@@ -152,6 +190,8 @@ def validate_script(raw: object) -> dict:
 
     return {
         "thinking": thinking,
+        "scenes": scenes,
+        "checks": checks,
         "language": language,
         "subtitle_language": subtitle_language,
         "subtitles": subtitles,
@@ -175,11 +215,19 @@ def compose_script(
     qc_rules: str = "",
     facts: list[dict] | tuple[dict, ...] = (),
     rejected: list[str] | tuple[str, ...] = (),
+    request: str = "",
+    previous: dict | None = None,
     llm_call: Callable[[str, threading.Event], object] | None = None,
 ) -> dict:
-    prompt = build_script_prompt(account, topic, brief, angle, qc_rules=qc_rules, facts=facts, rejected=rejected)
+    prompt = build_script_prompt(account, topic, brief, angle, qc_rules=qc_rules, facts=facts, rejected=rejected,
+                                 request=request, previous=previous)
     caller = llm_call if llm_call is not None else (lambda p, s: agy.call(p, s, task="reel", dna=account["dna"]))
-    return validate_script(caller(prompt, stop))
+    try:
+        return validate_script(caller(prompt, stop))
+    except ValueError:  # an answer with a part missing; one more try costs far less than the owner's time
+        if stop.is_set():
+            raise
+        return validate_script(caller(prompt, stop))
 
 
 def moderate_script(
@@ -286,10 +334,10 @@ def process_next_queued_reel(
     ffmpeg_bin: str | None = None,
     ffprobe_bin: str | None = None,
 ) -> dict:
-    """Claim one queued Reel, embed reel-qc.md upfront in script prompt, generate video once, land in pending_review."""
+    """One step for one Reel: write its script for the owner to read, or make the video of a script the owner approved."""
     claimed = store.claim_next_queued(now=now)
     if claimed is None:
-        return {"status": "idle", "reason": "Không có bản nháp Reel nào đang chờ tạo video"}
+        return {"status": "idle", "reason": "Không có Reel nào chờ viết kịch bản hoặc tạo clip"}
 
     reel_id = claimed["id"]
     event = stop if stop is not None else threading.Event()
@@ -314,6 +362,11 @@ def process_next_queued_reel(
             facts = list(topic_row.get("facts") or [])
             rejected = store.rejected_notes_by_topic().get(topic_id, [])
 
+        if claimed["script_ok"]:
+            return _make_video(claimed, claimed["script"], store, event, provider_name=provider_name, provider=provider,
+                               runtime_config_path=runtime_config_path, now=now, burn_overlay=burn_overlay,
+                               ffmpeg_bin=ffmpeg_bin, ffprobe_bin=ffprobe_bin)
+
         qc_rules_state = reel_qc_rules.read(base_prod)
         qc_rules_text = qc_rules_state["text"]
         script = compose_script(
@@ -325,6 +378,8 @@ def process_next_queued_reel(
             qc_rules=qc_rules_text,
             facts=facts,
             rejected=rejected,
+            request=claimed["request"],
+            previous=claimed.get("script"),
             llm_call=llm_call,
         )
         script["qc_rules_custom"] = bool(qc_rules_state["custom"])
@@ -337,55 +392,60 @@ def process_next_queued_reel(
         if not allowed:
             failed = store.mark_generation_failed(reel_id, f"Bị chặn bởi kiểm duyệt nội dung: {verdict}", now=now)
             return {"status": "blocked", "reel": failed, "verdict": verdict}
-
-        cfg = runtime_config.load_runtime_config(runtime_config_path)
-        chosen_name = (provider_name or claimed.get("provider") or cfg["reel_video_provider"]).strip()
-        video_provider = provider if provider is not None else reel_providers.get_provider(chosen_name)
-
-        with tempfile.TemporaryDirectory(prefix="nexora-reel-gen-") as work_tmp:
-            work_dir = Path(work_tmp)
-            video_req = reel_providers.VideoRequest(
-                prompt=script["video_prompt"],
-                duration_sec=script["duration_sec"],
-                aspect_ratio="9:16",
-                resolution="720p",
-                negative_prompt=script["negative_prompt"],
-            )
-            generated = _make(video_provider, video_req, work_dir / "raw", event, account["dna"])
-            processed = reel_media.postprocess_reel(
-                generated.video_path,
-                work_dir / "out",
-                hook_text=script["hook_text"],
-                subtitles=script.get("subtitles"),
-                burn_overlay=burn_overlay,
-                fallback_duration=generated.duration_sec,
-                ffmpeg_bin=ffmpeg_bin,
-                ffprobe_bin=ffprobe_bin,
-            )
-            ready = store.attach_media(
-                reel_id,
-                video_src=processed["video_path"],
-                poster_src=processed["poster_path"],
-                duration_sec=processed["duration_sec"],
-                provider=generated.provider,
-                model=generated.model,
-                estimated_usd=generated.estimated_usd,
-                script=script,
-                title=script["title"],
-                caption=script["caption"],
-                hashtags=script["hashtags"],
-                now=now,
-            )
-        return {
-            "status": "pending_review",
-            "reel": ready,
-            "postprocessed": processed["postprocessed"],
-            "overlay_applied": processed["overlay_applied"],
-            "subtitles_burned": processed.get("subtitles_burned", False),
-        }
+        return {"status": "script_review", "reel": store.attach_script(reel_id, script, revision=claimed["revision"], now=now)}
     except Exception as exc:  # noqa: BLE001 - ensure DB never remains stuck in generating
         failed = store.mark_generation_failed(reel_id, str(exc)[:450] or type(exc).__name__, now=now)
         return {"status": "generation_failed", "reel": failed, "error": str(exc)[:450]}
+
+
+def _make_video(claimed: dict, script: dict, store: ReelStore, event: threading.Event, *, provider_name, provider, runtime_config_path,
+                now, burn_overlay, ffmpeg_bin, ffprobe_bin) -> dict:
+    """The paid step. It sends the approved script as it is."""
+    cfg = runtime_config.load_runtime_config(runtime_config_path)
+    chosen_name = (provider_name or claimed.get("provider") or cfg["reel_video_provider"]).strip()
+    video_provider = provider if provider is not None else reel_providers.get_provider(chosen_name)
+
+    with tempfile.TemporaryDirectory(prefix="nexora-reel-gen-") as work_tmp:
+        work_dir = Path(work_tmp)
+        video_req = reel_providers.VideoRequest(
+            prompt=script["video_prompt"],
+            duration_sec=script["duration_sec"],
+            aspect_ratio="9:16",
+            resolution="720p",
+            negative_prompt=script["negative_prompt"],
+        )
+        generated = _make(video_provider, video_req, work_dir / "raw", event, claimed["dna"])
+        processed = reel_media.postprocess_reel(
+            generated.video_path,
+            work_dir / "out",
+            hook_text=script["hook_text"],
+            subtitles=script.get("subtitles"),
+            burn_overlay=burn_overlay,
+            fallback_duration=generated.duration_sec,
+            ffmpeg_bin=ffmpeg_bin,
+            ffprobe_bin=ffprobe_bin,
+        )
+        ready = store.attach_media(
+            claimed["id"],
+            video_src=processed["video_path"],
+            poster_src=processed["poster_path"],
+            duration_sec=processed["duration_sec"],
+            provider=generated.provider,
+            model=generated.model,
+            estimated_usd=generated.estimated_usd,
+            script=script,
+            title=script["title"],
+            caption=script["caption"],
+            hashtags=script["hashtags"],
+            now=now,
+        )
+    return {
+        "status": "pending_review",
+        "reel": ready,
+        "postprocessed": processed["postprocessed"],
+        "overlay_applied": processed["overlay_applied"],
+        "subtitles_burned": processed.get("subtitles_burned", False),
+    }
 
 
 def _load_roster(roster_path: Path | None = None) -> list[dict]:
@@ -404,11 +464,11 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd.add_argument("--force", action="store_true", help="Ignore reel_enabled and daily quota for manual tests")
     plan_cmd.add_argument("--roster", type=Path)
 
-    gen_cmd = sub.add_parser("generate", help="Generate video for 1 queued Reel draft into pending_review")
+    gen_cmd = sub.add_parser("generate", help="Write the scripts that wait, and make the videos of approved scripts")
     gen_cmd.add_argument("--provider", choices=("omni", "kling", "seedance", "mock"))
     gen_cmd.add_argument("--roster", type=Path)
 
-    run_cmd = sub.add_parser("run", help="Plan (if needed), generate 1 Reel draft, and prune expired media")
+    run_cmd = sub.add_parser("run", help="Plan (if needed), do what waits, and prune expired media")
     run_cmd.add_argument("--provider", choices=("omni", "kling", "seedance", "mock"))
     run_cmd.add_argument("--force", action="store_true")
     run_cmd.add_argument("--roster", type=Path)
@@ -453,6 +513,24 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(store.prune_media(rejected_days=opts.rejected_days, published_days=opts.published_days), ensure_ascii=False, indent=2))
         return 0
 
+    if opts.action == "publish":
+        return _work(opts, store, cfg)
+    with (store.root / "studio.lock").open("a") as lock:
+        if fcntl:  # a second run would take the Reel of the first for an abandoned one
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return _work(opts, store, cfg)
+
+
+def _work_all(roster: list[dict], store: ReelStore, provider_name: str | None) -> tuple[list[dict], int]:
+    """Everything the owner asked for, also what is added meanwhile. A failed Reel waits for the owner, so this ends."""
+    done = []
+    while len(done) < 10 and (result := process_next_queued_reel(roster, store, provider_name=provider_name))["status"] != "idle":
+        done.append(result)
+        print(json.dumps({"id": result["reel"]["id"], "status": result["status"], "error": result.get("error")}, ensure_ascii=False), flush=True)
+    return done, int(any(result["status"] not in ("script_review", "pending_review") for result in done))
+
+
+def _work(opts, store: ReelStore, cfg: dict) -> int:
     roster = _load_roster(opts.roster)
     if opts.action in ("plan", "generate", "run"):
         agy.begin_run(f"reel-{opts.action}-{time.time_ns()}")
@@ -462,9 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if opts.action == "generate":
-        result = process_next_queued_reel(roster, store, provider_name=opts.provider)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result["status"] in ("pending_review", "idle") else 1
+        return _work_all(roster, store, opts.provider)[1]
 
     if opts.action == "publish":
         from . import reel_queue
@@ -474,12 +550,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result["status"] in ("published", "idle", "deferred") else 1
 
     if opts.action == "run":
-        listing = store.list_reels(status="queued", limit=1)
         plan_res = None
-        if not listing["items"]:
+        if not store.list_reels(status="queued", limit=1)["items"]:
             plan_res = plan_and_queue_reel(roster, store, force=opts.force)
-        gen_res = process_next_queued_reel(roster, store, provider_name=opts.provider)
+        done, failed = _work_all(roster, store, opts.provider)
         prune_res = store.prune_media()
-        print(json.dumps({"plan": plan_res, "generate": gen_res, "prune": prune_res}, ensure_ascii=False, indent=2))
-        return 0 if gen_res["status"] in ("pending_review", "idle") else 1
+        print(json.dumps({"plan": plan_res, "done": len(done), "prune": prune_res}, ensure_ascii=False, indent=2))
+        return failed
     return 2

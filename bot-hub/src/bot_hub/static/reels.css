@@ -272,3 +272,13 @@
 .reel-player-problem { padding: var(--sp-3); text-align: center; color: #e6ebf5; }
 .reel-player-wrap { position: relative; }
 .reel-player-wrap > .skeleton { position: absolute; inset: 0; pointer-events: none; background: #090d16; }
+.reel-scenes { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+.reel-scenes li { display: grid; gap: 2px; padding-left: var(--sp-3); border-left: 3px solid var(--s-action); }
+.reel-request { white-space: pre-line; overflow-wrap: anywhere; }
+.reel-warn { padding: var(--sp-2) var(--sp-3); border: 1px solid var(--s-warn); border-radius: 10px; }
+.reel-wish { display: grid; gap: var(--sp-2); }
+.reel-wish .btn { justify-self: start; }
+.reel-more > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+.reel-viewer { width: min(94vw, 460px); max-height: 96vh; }
+.reel-viewer .reel-player-wrap { width: 100%; max-width: none; max-height: calc(96vh - 130px); margin-bottom: var(--sp-3); }
+.reel-player-wrap > .muted { padding: var(--sp-3); text-align: center; color: #c3cbdb; }

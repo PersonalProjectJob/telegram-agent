@@ -10,6 +10,7 @@ Layout under `<prod_dir>/reels/`:
       publish-proof.png | ux-error-<step>.png
 
 Design invariants:
+- No video is paid for until an Admin approves its script (`queued` -> `script_review` -> `ready`).
 - No Reel is ever published until an Admin explicitly approves it (`pending_review` -> `approved`).
 - Approval binds the exact `video_sha256`; any tampering or missing media blocks publishing.
 - A crash during `publishing` transitions to `reconcile_required` (never blind retry).
@@ -34,7 +35,9 @@ from pathlib import Path
 VN = timezone(timedelta(hours=7))
 
 STATUSES = frozenset({
-    "queued",
+    "queued",         # the script is to be written, or written again
+    "script_review",  # the owner reads the script
+    "ready",          # the owner approved the script, the video is to be made
     "generating",
     "pending_review",
     "approved",
@@ -47,6 +50,8 @@ STATUSES = frozenset({
 })
 PROTECTED_FROM_PRUNE = frozenset({
     "queued",
+    "script_review",
+    "ready",
     "generating",
     "pending_review",
     "approved",
@@ -70,6 +75,8 @@ HASHTAGS_MAX = 300
 TOPIC_MAX = 300
 ANGLE_MAX = 400
 NOTE_MAX = 500
+REQUEST_MAX = 2000
+VIDEO_PROMPT_MIN, VIDEO_PROMPT_MAX = 20, 1250
 ERROR_MAX = 500
 
 ARTIFACT_FILENAMES = {
@@ -265,6 +272,9 @@ def _atomic_copy_file(src: Path, dst: Path, *, max_bytes: int, label: str) -> tu
 def _row_to_dict(row: sqlite3.Row) -> dict:
     data = dict(row)
     data["media_pruned"] = bool(data.get("media_pruned"))
+    data["script_ok"] = bool(data.get("script_ok"))
+    if written := data.pop("script_json", ""):  # without one, meta.json of an older Reel keeps its own
+        data["script"] = json.loads(written)
     return data
 
 
@@ -311,6 +321,14 @@ class ReelStore:
             cols = {row["name"] for row in db.execute("PRAGMA table_info(reels)").fetchall()}
             if "topic_id" not in cols:
                 db.execute("ALTER TABLE reels ADD COLUMN topic_id INTEGER")
+            for name, kind in (("request", "TEXT NOT NULL DEFAULT ''"), ("script_json", "TEXT NOT NULL DEFAULT ''"),
+                               ("script_ok", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in cols:
+                    try:
+                        db.execute(f"ALTER TABLE reels ADD COLUMN {name} {kind}")
+                    except sqlite3.OperationalError as error:  # the other program was faster
+                        if "duplicate column" not in str(error):
+                            raise
             db.execute("CREATE INDEX IF NOT EXISTS idx_reels_topic_id ON reels(topic_id)")
         _chmod_best_effort(self.db_path, 0o600)
 
@@ -387,6 +405,7 @@ class ReelStore:
         provider: str = "",
         model: str = "",
         plan_reason: str = "",
+        request: str = "",
         initial_status: str = "queued",
         now: datetime | None = None,
     ) -> dict:
@@ -404,6 +423,7 @@ class ReelStore:
         hashtags_clean = _clean_text(hashtags, "Hashtags", HASHTAGS_MAX)
         provider_clean = _clean_text(provider, "Provider", 40)
         model_clean = _clean_text(model, "Model", 80)
+        request_clean = _clean_text(request, "Yêu cầu cho clip", REQUEST_MAX, multiline=True)
 
         current = now_vn(now)
         stamp_iso = current.isoformat()
@@ -421,12 +441,12 @@ class ReelStore:
                 db.execute(
                     """INSERT INTO reels (
                         id, created_at, updated_at, dna, actor_email, slot, topic_id, topic_source, angle,
-                        title, caption, hashtags, status, revision, rel_dir, provider, model
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
+                        title, caption, hashtags, status, revision, rel_dir, provider, model, request
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)""",
                     (
                         reel_id, stamp_iso, stamp_iso, dna_clean, email_clean, slot_clean,
                         topic_id, topic_clean, angle_clean, title_clean, caption_clean, hashtags_clean,
-                        initial_status, rel_dir, provider_clean, model_clean,
+                        initial_status, rel_dir, provider_clean, model_clean, request_clean,
                     ),
                 )
                 record = _row_to_dict(self._fetch_one(db, reel_id))
@@ -520,6 +540,79 @@ class ReelStore:
         self._write_meta(item_dir, record, extra=extra or None)
         return record
 
+    def _change(self, reel_id: str, revision: int | None, allowed: tuple[str, ...], refusal: str, build, now=None) -> dict:
+        """One step of one Reel. `build` gets the row and returns the columns to set."""
+        validate_reel_id(reel_id)
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._fetch_one(db, reel_id)
+                if revision is not None:
+                    self._check_revision(row, revision)
+                if row["status"] not in allowed:
+                    raise ReelStoreError(refusal, status=409)
+                values = dict(build(row), updated_at=now_vn(now).isoformat(), error_reason="")
+                db.execute(f"UPDATE reels SET revision=revision+1, {', '.join(name + '=?' for name in values)} WHERE id=?",
+                           (*values.values(), reel_id))
+                record = _row_to_dict(self._fetch_one(db, reel_id))
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        self._write_meta(self._resolve_item_dir(record["rel_dir"]), record)
+        return record
+
+    @staticmethod
+    def _words(title: object, caption: object, hashtags: object) -> dict:
+        return dict(title=_clean_text(title, "Tiêu đề", TITLE_MAX),
+                    caption=_clean_text(caption, "Caption", CAPTION_MAX, required=True, multiline=True),
+                    hashtags=_clean_text(hashtags, "Hashtags", HASHTAGS_MAX))
+
+    def attach_script(self, reel_id: str, script: dict, *, revision: int, now: datetime | None = None) -> dict:
+        """The script is written. Nothing is paid for before the owner approves it."""
+        words = self._words(script.get("title"), script.get("caption"), script.get("hashtags"))
+        return self._change(reel_id, revision, ("generating",), "Trạng thái Reel đã thay đổi trong lúc viết kịch bản.",
+                            lambda row: dict(words, status="script_review", script_ok=0, script_json=json.dumps(script, ensure_ascii=False)), now)
+
+    def approve_script(self, reel_id: str, *, revision: int, title: object = None, caption: object = None, hashtags: object = None,
+                       video_prompt: object = None, now: datetime | None = None) -> dict:
+        def build(row):
+            script = json.loads(row["script_json"] or "{}")
+            if not script.get("video_prompt"):
+                raise ReelStoreError("Reel này chưa có kịch bản. Hãy bấm Viết lại kịch bản.", status=409)
+            words = self._words(row["title"] if title is None else title, row["caption"] if caption is None else caption,
+                                row["hashtags"] if hashtags is None else hashtags)
+            if video_prompt is not None:
+                prompt = " ".join(video_prompt.split()) if isinstance(video_prompt, str) else ""
+                if not VIDEO_PROMPT_MIN <= len(prompt) <= VIDEO_PROMPT_MAX:
+                    raise ReelStoreError(f"Prompt tạo clip cần từ {VIDEO_PROMPT_MIN} đến {VIDEO_PROMPT_MAX} ký tự.", status=400)
+                if prompt != " ".join(script["video_prompt"].split()):
+                    script.update(video_prompt=prompt, prompt_edited=True)
+            script.update(words)
+            return dict(words, status="ready", script_ok=1, script_json=json.dumps(script, ensure_ascii=False))
+        return self._change(reel_id, revision, ("script_review",), "Chỉ duyệt được kịch bản đang chờ duyệt.", build, now)
+
+    def revise(self, reel_id: str, *, revision: int, request: object, now: datetime | None = None) -> dict:
+        """The owner wants something else: the script is written again and waits for approval again."""
+        wanted = _clean_text(request, "Nội dung cần sửa", REQUEST_MAX, required=True, multiline=True)
+
+        def build(row):
+            values = dict(status="queued", script_ok=0, approved_at=None)
+            if not row["script_json"]:  # from before scripts were approved
+                path = self._resolve_item_dir(row["rel_dir"]) / ARTIFACT_FILENAMES["meta"]
+                try:
+                    old = json.loads(path.read_text(encoding="utf-8")).get("script")
+                except (OSError, ValueError, AttributeError):
+                    old = None
+                if isinstance(old, dict):
+                    values["script_json"] = json.dumps(old, ensure_ascii=False)
+            together = f"{row['request']}\n- {wanted}".strip()
+            while len(together) > REQUEST_MAX:  # the latest words count most
+                together = together.partition("\n")[2] or wanted
+            return dict(values, request=together)
+        return self._change(reel_id, revision, ("script_review", "pending_review", "generation_failed"),
+                            "Chỉ sửa được Reel đang chờ duyệt hoặc tạo bị lỗi.", build, now)
+
     def mark_generation_failed(self, reel_id: str, reason: str, *, now: datetime | None = None) -> dict:
         validate_reel_id(reel_id)
         reason_clean = _clean_text(reason, "Lý do lỗi", ERROR_MAX, required=True)
@@ -598,7 +691,7 @@ class ReelStore:
             try:
                 row = self._fetch_one(db, reel_id)
                 self._check_revision(row, revision)
-                if row["status"] != "pending_review":
+                if row["status"] not in ("script_review", "pending_review"):
                     raise ReelStoreError("Chỉ có thể từ chối Reel đang chờ duyệt.", status=409)
                 db.execute(
                     """UPDATE reels SET updated_at=?, status='rejected', revision=revision+1, review_note=?
@@ -645,7 +738,7 @@ class ReelStore:
                 row = self._fetch_one(db, reel_id)
                 self._check_revision(row, revision)
                 if row["status"] == "generation_failed":
-                    next_status = "queued"
+                    next_status = "ready" if row["script_ok"] else "queued"
                 elif row["status"] == "publish_failed":
                     self._verify_video_on_disk(row)
                     next_status = "approved"
@@ -752,7 +845,7 @@ class ReelStore:
                     updated = _row_to_dict(self._fetch_one(db, stale["id"]))
                     stale_dirs.append((self._resolve_item_dir(updated["rel_dir"]), updated))
                 row = db.execute(
-                    "SELECT * FROM reels WHERE status='queued' ORDER BY created_at ASC, rowid ASC LIMIT 1"
+                    "SELECT * FROM reels WHERE status IN ('queued','ready') ORDER BY created_at ASC, rowid ASC LIMIT 1"
                 ).fetchone()
                 if row is not None:
                     db.execute(
@@ -1071,7 +1164,7 @@ class ReelStore:
 
     def count_pending_review(self) -> int:
         with closing(self._connect()) as db:
-            row = db.execute("SELECT COUNT(*) AS n FROM reels WHERE status='pending_review'").fetchone()
+            row = db.execute("SELECT COUNT(*) AS n FROM reels WHERE status IN ('script_review','pending_review')").fetchone()
             return int(row["n"])
 
     def count_created_today(self, *, now: datetime | None = None) -> int:
@@ -1112,7 +1205,7 @@ class ReelStore:
                 bucket["used"] += n
             if st in ("published", "publishing", "reconcile_required"):
                 bucket["published"] += n
-            elif st in ("queued", "generating", "pending_review"):
+            elif st in ("queued", "script_review", "ready", "generating", "pending_review"):
                 bucket["waiting"] += n
             elif st == "approved":
                 bucket["approved"] += n
@@ -1147,7 +1240,7 @@ class ReelStore:
             db.execute("BEGIN IMMEDIATE")
             try:
                 rows = db.execute(
-                    "SELECT id FROM reels WHERE topic_id=? AND status IN ('queued','pending_review','approved')",
+                    "SELECT id FROM reels WHERE topic_id=? AND status IN ('queued','script_review','ready','pending_review','approved')",
                     (topic_id,),
                 ).fetchall()
                 for row in rows:

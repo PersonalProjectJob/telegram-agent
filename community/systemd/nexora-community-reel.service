@@ -1,5 +1,5 @@
 [Unit]
-Description=Nexora Community Reel Studio (plan + Veo generate + Agent QC into pending_review)
+Description=Nexora Community Reel Studio (plan + script for the owner to approve)
 RequiresMountsFor=/data
 
 [Service]
