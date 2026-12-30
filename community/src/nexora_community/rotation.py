@@ -812,6 +812,16 @@ def publish_reply(path, state, account, page, draft, sent):
     submit_and_checkpoint(path, state, page, composer.get_by_role("button", name="Post", exact=True), draft)
     publish_reply(path, state, account, page, draft, sent=True)
 
+def attach_images(dialog, draft):
+    """Nexora uploads each picture as soon as it is chosen. A post never goes out with fewer than it should have."""
+    files = [str(topics.image_path(prod.BASE, draft["queue_id"], name)) for name in draft.get("images") or []] if topics and draft.get("queue_id") else []
+    if not files:
+        return  # claim refuses it
+    dialog.locator('input[type="file"][accept*="image/"]').set_input_files(files)
+    dialog.locator('img[alt="Selected photo"][src^="https://"]').nth(len(files) - 1).wait_for(state="attached", timeout=45000)
+    if dialog.get_by_role("button", name="Remove photo", exact=True).count() != len(files):
+        raise RuntimeError("Nexora không nhận đủ hình của bài")
+
 def publish(path, state, account, browser=None, recent=None):
     item = state["entries"][account["dna"]]
     draft = item["draft"]
@@ -849,6 +859,7 @@ def publish(path, state, account, browser=None, recent=None):
             topic.get_by_role("option", name=draft["topic"], exact=True).wait_for(
                 state="attached", timeout=7000)
             topic.select_option(label=draft["topic"])
+            attach_images(dialog, draft)
             submit = dialog.get_by_role("button", name="Post", exact=True)
         else:
             # Recheck the current article in the authenticated identity before writing.
@@ -891,7 +902,7 @@ def publish(path, state, account, browser=None, recent=None):
         guard(10)
         if action == "post":
             # The owner may have changed their mind since the draft was made ready.
-            reason = (topics.claim(prod.BASE, draft["queue_id"], draft["title"], draft["text"])
+            reason = (topics.claim(prod.BASE, draft["queue_id"], draft["title"], draft["text"], draft.get("images") or [])
                       if topics and draft.get("queue_id") else "Bài không thuộc chủ đề OWNER đã duyệt")
             if reason:
                 transition(path, state, account, "target_deferred", reason)
@@ -1074,8 +1085,8 @@ def keep_post(path, state, account, draft):
         transition(path, state, account, "target_deferred", str(error) if type(error) is RuntimeError else "Không ghi được sổ chủ đề")
         return
     draft["queue_id"] = key
-    transition(path, state, account, "awaiting_approval" if status == "waiting" else "ready",
-               ("Chờ OWNER duyệt · " if status == "waiting" else "") + note)
+    # Its pictures are drawn next (images.py). take_approved sends it in a later round.
+    transition(path, state, account, "awaiting_approval", ("Chờ hình và OWNER duyệt · " if status == "waiting" else "Chờ hình minh họa · ") + note)
 
 def take_approved(path, state, accounts):
     """Gives one persona the approved post that is due. It then sends that instead of being planned."""
@@ -1090,7 +1101,8 @@ def take_approved(path, state, accounts):
         account = next(account for account in accounts if account["dna"] == post["dna"])
         state["entries"][post["dna"]]["draft"] = dict(
             action="post", title=post["title"], text=post["text"], topic=post["category"], target=None, binding=None,
-            subject=dict(id=post["topic"], title=post["topic_title"]), queue_id=post["id"])
+            subject=dict(id=post["topic"], title=post["topic_title"]), queue_id=post["id"],
+            images=[image["file"] for image in post["images"]])
         transition(path, state, account, "ready", "Đã duyệt · Chủ đề: " + post["topic_title"])
 
 def prepare(slot, path, state, accounts, posts, deadline, followups, history=None, roster=None):

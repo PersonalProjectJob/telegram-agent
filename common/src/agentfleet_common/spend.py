@@ -32,6 +32,9 @@ GEMINI = {
     "gemini-3.8-flash": (1.50, 0.15, 7.50), "gemini-3.6-flash": (1.50, 0.15, 7.50),
     "gemini-3.5-flash-lite": (0.30, 0.03, 2.50), "gemini-3.1-flash-lite": (0.25, 0.025, 1.50),
 }
+# Models that draw: input, text and thinking, pictures or video (USD per million tokens), and the tokens of one unit:
+# a second of 720p video, a 1K picture.
+MEDIA = {"gemini-omni-1.2-flash": (1.50, 9, 12, 5792), "gemini-nano-banana-3": (1.50, 7.50, 30, 1120)}
 HALF_UNTIL = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc).timestamp()  # launch price of two models
 CACHE_WRITES = dt.datetime(2027, 1, 12, tzinfo=dt.timezone.utc).timestamp()  # Gemini 4 input may then cost 1.25 times
 FREE_SEARCHES, SEARCH = 5000, 0.014  # Google Search: free ones a month, then USD each
@@ -81,6 +84,11 @@ def cost(model: str, ts: float, incoming: int, cached: int, out: int) -> float |
         return None
     fresh, hit, answer = found[0]
     return ((incoming - cached) * fresh + cached * hit + out * answer) / 1_000_000
+
+
+def media_cost(model: str, incoming: int, text: int, media: int) -> float:
+    fresh, words, frames, _ = MEDIA[model]
+    return (incoming * fresh + text * words + media * frames) / 1_000_000
 
 
 def month(now: float) -> float:
@@ -136,11 +144,23 @@ def reserve(vendor: str, model: str, size: int, web: bool) -> str:
     most = [cost(model, now + later, size + (WEB_INPUT if web else 0), 0, WEB_OUTPUT if web else OUTPUT) for later in (0, 900)]
     if None in most:
         raise Capped("no price for this model")
+    return _hold(vendor, model, max(most), WEB_SEARCHES if web and vendor == "gemini" else 0)
+
+
+def reserve_media(model: str, size: int, units: int) -> str:
+    """The same for one video or picture, under the cap of the Gemini key it is made with."""
+    if model not in MEDIA:
+        raise Capped("no price for this model")
+    return _hold("gemini", model, media_cost(model, size, OUTPUT, (units + 1) * MEDIA[model][3]), 0)
+
+
+def _hold(vendor: str, model: str, most: float, more_searches: int) -> str:
+    now = time.time()
     with closing(_open()) as db:
         db.execute("BEGIN IMMEDIATE")  # two bots cannot both take the last of it
         cap, currency = _cap(db, vendor)
         used, searches = _used(db, vendor, now, currency)
-        usd = max(most) + (_searching(searches, WEB_SEARCHES) if web and vendor == "gemini" else 0)
+        usd = most + _searching(searches, more_searches)
         if used + _in(currency, model, usd) > cap:
             db.execute("ROLLBACK")
             raise Capped("monthly cap")
@@ -148,6 +168,12 @@ def reserve(vendor: str, model: str, size: int, web: bool) -> str:
         db.execute("INSERT INTO calls(id,vendor,at,model,usd) VALUES (?,?,?,?,?)", (call, vendor, now, model, usd))
         db.execute("COMMIT")
     return call
+
+
+def settle_media(call: str, usd: float) -> None:
+    """Puts the real cost of a video or picture in place. 0: the vendor refused it."""
+    with closing(_open()) as db:
+        db.execute("UPDATE calls SET usd=?, settled=1 WHERE id=?", (usd, call))
 
 
 def settle(call: str, usage: dict | None, searches: int = 0) -> None:

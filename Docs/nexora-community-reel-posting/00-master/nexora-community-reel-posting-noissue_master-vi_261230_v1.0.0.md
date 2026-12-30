@@ -1,6 +1,6 @@
 # Kế hoạch tổng thể: BOT Nexora Community đăng bài Reel theo chủ đề Admin gợi ý
 
-**Đã duyệt** · v1.5.0 · 30/12/2026 · Chưa có issue riêng  
+**Đã duyệt** · v1.6.0 · 30/12/2026 · Chưa có issue riêng  
 **Nhánh làm việc:** `feature/noissue_nexora-community-reel-posting` (đồng bộ theo `origin/main` tại `12b8f88`)  
 **Máy chủ vận hành mục tiêu:** **`agent-63`** (máy chủ chính đang chạy Bot Hub & Nexora Community)
 
@@ -135,6 +135,7 @@ stateDiagram-v2
 
 ### Lịch sử
 
+- v1.6.0 · 30/12/2026 15:20 (Asia/Saigon) · AlexChu · Google đã tắt Veo trong Gemini API từ 22/10/2026, nên nơi nào ở trên ghi Google Veo nay là **Gemini Omni Flash** (`gemini-omni-1.2-flash`, provider `omni`). Chi phí video nằm chung trần tháng của khóa Gemini (`spend.sqlite3`), bỏ sổ riêng `video-spend.sqlite3` và `video-provider.json`. Luồng đăng dùng khung **Create Reel** của Nexora và đối chiếu ở trang Reels, bỏ `reel-ui-selectors.json`.
 - v1.5.0 · 30/12/2026 13:30 (Asia/Saigon) · AlexChu · Đồng bộ theo `origin/main` (`12b8f88`): chủ đề Video do Owner tự thêm được duyệt ngay và tự động chạy `research.py` tìm nguồn dữ kiện kiểm chứng (`facts`), nhúng `du_kien` vào prompt tạo kịch bản Reel và hiển thị nguồn dữ kiện trên cả Tab **Chủ đề và yêu cầu** lẫn Tab **Reels**; hỗ trợ đầy đủ luồng gợi ý từ xu hướng (`trends`).
 - v1.4.0 · 30/12/2026 13:05 (Asia/Saigon) · AlexChu · Đồng bộ nhánh theo `origin/main` (`fcd19c5`), nối luồng Video Reel trực tiếp vào sổ chủ đề chung `topics.sqlite3` (`kind='video'`) và tab **Chủ đề và yêu cầu** (hỗ trợ `brief` Markdown, giới hạn `dnas`, `quota`, hạn đăng `until`, ghi chú từ chối `rejected`, hiển thị tiến độ Video live và chuyển nhanh hai chiều giữa tab **Chủ đề và yêu cầu** ↔ tab **Reels**).
 - v1.3.0 · 30/12/2026 12:22 (Asia/Saigon) · AlexChu · Giữ nguyên `.mp4` gốc của Google Veo (không re-encode thừa), hỗ trợ phụ đề đa ngôn ngữ theo chủ đề/yêu cầu Owner, nhúng `reel-qc.md` ngay từ đầu vào prompt tạo video và bỏ bước gọi Gemini QC sau tạo để tiết kiệm token (Admin duyệt cuối trên Bot Hub).

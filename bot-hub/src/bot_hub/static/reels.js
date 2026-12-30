@@ -54,7 +54,7 @@ window.BotReels = (() => {
 
     const promptNode = script.video_prompt
       ? el('div', { class: 'reel-prompt-block' },
-        el('span', { class: 'reel-sub-label' }, 'Prompt gửi tạo video (Veo)'),
+        el('span', { class: 'reel-sub-label' }, 'Prompt gửi tạo video'),
         el('pre', { class: 'reel-prompt-pre' }, script.video_prompt),
         script.negative_prompt
           ? el('p', { class: 'muted' }, `Tránh (negative): ${script.negative_prompt}`)
@@ -132,16 +132,26 @@ window.BotReels = (() => {
     const { el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes, openVideoTopics } = deps;
     host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải danh sách bản nháp Reel…'));
 
+    // Fields the owner types in are built once. Only the parts around them are drawn again.
+    const chipsHost = el('div');
+    const storageNote = el('span', { class: 'muted' });
+    const listHost = el('div', { class: 'reels-list-host' });
+    const detailHost = el('div', { class: 'reel-detail-host' });
+    let queueCard = null;
+    let serial = 0;
+    let shown = null; // the draft in detailHost, with its revision
+
     const renderAll = async () => {
+      const run = ++serial;
       try {
         const params = new URLSearchParams();
         if (ui.status) params.set('status', ui.status);
         if (ui.q.trim()) params.set('q', ui.q.trim());
         const [listing, qcRules] = await Promise.all([
           apiJson(`/api/community/reels?${params.toString()}`),
-          apiJson('/api/community/reels/qc-rules'),
+          queueCard ? null : apiJson('/api/community/reels/qc-rules'),
         ]);
-        if (!listing || !qcRules) return;
+        if (run !== serial || !listing || (!queueCard && !qcRules)) return;
 
         const items = listing.items || [];
         if (items.length && !items.some((r) => r.id === ui.selected)) {
@@ -164,30 +174,9 @@ window.BotReels = (() => {
             return btn;
           }));
 
-        const searchInput = el('input', {
-          type: 'search',
-          placeholder: 'Tìm theo chủ đề, DNA, caption…',
-          value: ui.q,
-          'aria-label': 'Tìm bản nháp Reel',
-        });
-        let searchTimer = 0;
-        searchInput.addEventListener('input', () => {
-          ui.q = searchInput.value;
-          clearTimeout(searchTimer);
-          searchTimer = setTimeout(renderAll, 250);
-        });
-        const refreshBtn = el('button', { type: 'button', class: 'btn sm' }, 'Làm mới');
-        refreshBtn.addEventListener('click', renderAll);
-        const topicsBtn = typeof openVideoTopics === 'function'
-          ? el('button', { type: 'button', class: 'btn sm primary' }, 'Chủ đề Video')
-          : null;
-        if (topicsBtn) topicsBtn.addEventListener('click', openVideoTopics);
-
-        const storageNote = el('span', { class: 'muted' },
-          `Lưu trữ local: ${formatBytes(listing.storage?.video_bytes || 0)} · ${listing.storage?.total_items || 0} mục`);
+        storageNote.textContent = `Lưu trữ local: ${formatBytes(listing.storage?.video_bytes || 0)} · ${listing.storage?.total_items || 0} mục`;
 
         // Left column list
-        const detailHost = el('div', { class: 'reel-detail-host' });
         const listEl = el('ul', { class: 'reels-list' },
           items.length
             ? items.map((item) => {
@@ -217,6 +206,7 @@ window.BotReels = (() => {
                   other.removeAttribute('aria-current');
                 }
                 btn.setAttribute('aria-current', 'true');
+                shown = `${item.id}:${item.revision}:${item.status}`;
                 loadDetail(item.id, detailHost);
               });
               return el('li', null, btn);
@@ -346,8 +336,8 @@ window.BotReels = (() => {
                   detail.published_url ? el('p', null, 'Link đã đăng: ', el('a', { href: detail.published_url, target: '_blank', rel: 'noopener noreferrer' }, detail.published_url)) : null,
                   renderAgentPromptBox(el, detail))),
               el('div', { class: 'modal-form' },
-                el('div', { class: 'field' }, el('label', null, 'Tiêu đề Reel'), titleIn),
-                el('div', { class: 'field' }, el('label', null, 'Caption tiếng Việt'), capIn),
+                el('div', { class: 'field' }, el('label', null, 'Tiêu đề (chỉ dùng trong Bot Hub)'), titleIn),
+                el('div', { class: 'field' }, el('label', null, 'Caption đăng lên Nexora'), capIn),
                 el('div', { class: 'field' }, el('label', null, 'Hashtags'), hashIn),
                 el('div', { class: 'field' }, el('label', null, 'Ghi chú quản trị'), noteIn)),
               el('div', { class: 'reel-actions-bar' }, actions),
@@ -359,6 +349,37 @@ window.BotReels = (() => {
               el('p', { class: 'error-text' }, err.message || 'Không tải được chi tiết Reel.')));
           }
         };
+
+        const focused = chipsHost.contains(document.activeElement);
+        chipsHost.replaceChildren(chips);
+        if (focused) chips.querySelector('[aria-pressed="true"]')?.focus();
+        listHost.replaceChildren(listEl);
+        const current = items.find((item) => item.id === ui.selected);
+        const version = current ? `${current.id}:${current.revision}:${current.status}` : '';
+        if (version !== shown) { // the same draft keeps what is typed in it
+          shown = version;
+          loadDetail(ui.selected, detailHost);
+        }
+        if (queueCard) return;
+
+        const searchInput = el('input', {
+          type: 'search',
+          placeholder: 'Tìm theo chủ đề, DNA, caption…',
+          value: ui.q,
+          'aria-label': 'Tìm bản nháp Reel',
+        });
+        let searchTimer = 0;
+        searchInput.addEventListener('input', () => {
+          ui.q = searchInput.value;
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(renderAll, 250);
+        });
+        const refreshBtn = el('button', { type: 'button', class: 'btn sm' }, 'Làm mới');
+        refreshBtn.addEventListener('click', () => { shown = null; renderAll(); });
+        const topicsBtn = typeof openVideoTopics === 'function'
+          ? el('button', { type: 'button', class: 'btn sm primary' }, 'Chủ đề Video')
+          : null;
+        if (topicsBtn) topicsBtn.addEventListener('click', openVideoTopics);
 
         // Separate Markdown editor panel for reel-qc.md (distinct from decision.md)
         const qcArea = el('textarea', { id: 'reel-qc-md', rows: '14', maxlength: String(qcRules.longest || 8000), spellcheck: 'false', required: 'true' });
@@ -382,23 +403,23 @@ window.BotReels = (() => {
               body: JSON.stringify({ text: qcArea.value }),
             });
             showToast('Đã lưu reel-qc.md.');
-            renderAll();
           } catch (err) {
             if (err instanceof Unauthorized) return showLogin();
             showToast(err.message || 'Lưu reel-qc.md thất bại.', 'error');
           }
         });
 
-        const queueCard = panel('Duyệt bản nháp Reel (Admin chốt duyệt cuối)', 'reels-queue',
-          el('div', { class: 'reels-head' }, chips, storageNote),
+        queueCard = panel('Duyệt bản nháp Reel (Admin chốt duyệt cuối)', 'reels-queue',
+          el('div', { class: 'reels-head' }, chipsHost, storageNote),
           el('div', { class: 'reels-toolbar' }, searchInput, topicsBtn, refreshBtn),
-          el('div', { class: 'reels-grid' }, listEl, detailHost));
+          el('div', { class: 'reels-grid' }, listHost, detailHost));
         const qcCard = panel('Tiêu chí kiểm duyệt video (reel-qc.md)', 'reels-qc-editor', qcForm);
 
         host.replaceChildren(queueCard, qcCard);
-        loadDetail(ui.selected, detailHost);
       } catch (err) {
+        if (run !== serial) return;
         if (err instanceof Unauthorized) return showLogin();
+        if (queueCard) return showToast(err.message || 'Không tải được danh sách Reel.', 'error');
         host.replaceChildren(el('p', { class: 'error-text' }, err.message || 'Không tải được mục Reels.'));
       }
     };

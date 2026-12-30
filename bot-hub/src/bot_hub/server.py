@@ -12,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from agentfleet_common import topics
+
 from . import admin_ops, auth
 from .agent_accounts import AccountError, AgentAccounts, KeyStore
 from .ai_gateway import Gateway, Fault, ERRORS
@@ -65,7 +67,8 @@ MAX_BODY = 65536
 STREAM_CHUNK = 64 * 1024
 MAX_CONNECTIONS = 64
 CONNECTION_SECONDS = 30  # for a whole connection, however slowly it sends
-SEARCH = {"trends": "nexora-community-trends-now.service", "research": "nexora-community-research.service"}
+SEARCH = {"trends": "nexora-community-trends-now.service", "research": "nexora-community-research.service",
+          "images": "nexora-community-images.service"}
 
 
 class HubServer(ThreadingHTTPServer):
@@ -529,6 +532,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.community_admin.get_topics())
             except (OSError, sqlite3.Error):
                 return self._error(503, "Chưa đọc được sổ chủ đề. Hãy thử lại.")
+        found = re.fullmatch(r"/api/community/post-images/([1-9][0-9]{0,8})/([0-9a-f]{20}\.jpg)", url.path)
+        if found and self.server.community_admin:
+            return self._send_file(topics.image_path(self.server.community_admin.runtime_config_path.parent, int(found[1]), found[2]), "image/jpeg")
         if url.path == "/api/community/reels":
             if self.server.reels_admin is None:
                 return self._error(404, "Quản trị Reels chưa được cấu hình.")

@@ -25,7 +25,7 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
 TYPES = ("Business", "Personal")
 ACTIVATIONS = ("verified_on_prod", "pilot", "pending", "disabled")
 DISCLOSURES = ("verified_in_profile_or_page", "needs_recheck", "pending")
-REEL_PROVIDERS = ("veo", "kling", "seedance", "mock")
+REEL_PROVIDERS = ("omni", "kling", "seedance", "mock")
 RUNTIME_DEFAULTS = {
     "parallel": 5,
     "post_cooldown_minutes": 60,
@@ -42,7 +42,7 @@ RUNTIME_DEFAULTS = {
     "reel_max_pending": 5,
     "reel_max_per_day": 2,
     "reel_storage_limit_mb": 5120,
-    "reel_video_provider": "veo",
+    "reel_video_provider": "omni",
 }
 RUNTIME_BOUNDS = {
     "parallel": (1, 10),
@@ -565,6 +565,8 @@ class CommunityAdmin:
         done = self._change_topics(method, part, key, payload)
         folder = self.runtime_config_path.parent
         short = part in ("topics", "trends", "trend-settings") and trends.fill(folder) > 0
+        if part == "topic-posts" and payload == {"action": "redraw"}:
+            return done, ["images"]
         if part != "topics":
             return done, []
         if method == "DELETE":
@@ -596,6 +598,8 @@ class CommunityAdmin:
                 except (OSError, ReelStoreError):
                     pass
             return "Xóa chủ đề"
+        if part == "topic-posts" and method == "PUT" and key is not None and isinstance(payload, dict) and payload.get("action") in ("redraw", "drop"):
+            return topics.change_images(folder, key, payload)
         if part == "topic-posts" and method == "PUT" and key is not None:
             return "Duyệt bài" if topics.decide(folder, key, payload) == "approved" else "Từ chối bài"
         if part == "trend-settings" and method == "PUT" and key is None:

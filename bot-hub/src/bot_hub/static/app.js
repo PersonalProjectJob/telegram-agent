@@ -1138,7 +1138,7 @@ async function loadCommunityRuntimeTab() {
     const reelEnabledBox = el('input', { type: 'checkbox', name: 'reel_enabled', id: 'rt-reel-enabled' });
     reelEnabledBox.checked = Boolean(cfg.reel_enabled);
     const reelProviderSel = el('select', { id: 'rt-reel-provider', name: 'reel_video_provider' },
-      (rt.reel_providers || ['veo', 'kling', 'seedance', 'mock']).map((p) =>
+      (rt.reel_providers || ['omni', 'kling', 'seedance', 'mock']).map((p) =>
         el('option', { value: p, selected: cfg.reel_video_provider === p ? 'true' : null }, p)));
 
     const dnaChoices = [...new Set([...(rt.dnas || []), ...(cfg.priority_dnas || [])])];
@@ -1193,7 +1193,7 @@ async function loadCommunityRuntimeTab() {
           el('div', { class: 'field' },
             el('label', { for: 'rt-reel-provider' }, 'Provider tạo video'),
             reelProviderSel,
-            el('span', { class: 'hint' }, 'Mặc định: veo (Google Veo).')),
+            el('span', { class: 'hint' }, 'Mặc định: omni (Gemini Omni Flash, khoảng $0,07 mỗi giây). Tính chung vào trần chi phí tháng của khóa Gemini.')),
           ...reelNumFields)),
       el('div', { class: 'dialog-actions' },
         resetRtBtn,
