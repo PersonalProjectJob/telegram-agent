@@ -314,6 +314,17 @@ function eventContent(event) {
     contentActions(event));
 }
 
+function blockedDetail(event) {
+  const d = event.detail;
+  if (!d) return event.reason ? el('p', { class: 'muted' }, event.reason) : null;
+  const row = (label, ...value) => el('div', null, el('dt', null, label), el('dd', { dir: 'auto' }, ...value));
+  return el('dl', { class: 'event-why' },
+    row('Lý do chặn', event.reason),
+    d.quote ? row('Trùng với', d.source + (d.title ? ` · ${d.title}` : ''), el('q', null, d.quote)) : null,
+    d.excerpt ? row('Đoạn vi phạm', el('q', null, d.excerpt)) : null,
+    d.fix ? row('Cách khắc phục', d.fix) : null);
+}
+
 function eventPanel(bot) {
   const rows = bot.events.map((event, index) => {
     const refs = [event.slot && `Lượt ${event.slot}`, event.target && `Bài ${event.target}`,
@@ -325,7 +336,7 @@ function eventPanel(bot) {
         statusNode(event.level, event.result, event.level === 'unknown' ? '·' : null)),
       event.title ? el('p', null, event.title) : null,
       eventContent(event),
-      event.reason ? el('p', { class: 'muted' }, event.reason) : null,
+      blockedDetail(event),
       refs.length ? el('p', { class: 'event-meta' }, refs.join(' · ')) : null,
       event.run_id && BotAI.runLink(bot, event.run_id));
   });
