@@ -2,7 +2,7 @@
 
 // Which model does which task of the bots on this machine. Labels go through text nodes.
 const BotModels = (() => {
-  const names={codex:'Codex',claude:'Claude',agy:'Antigravity',deepseek:'DeepSeek'};
+  const names={codex:'Codex',claude:'Claude',agy:'Antigravity',deepseek:'DeepSeek',gemini:'Gemini API'};
   const slots=['Model chính','Dự phòng'];
   let request=0, timer, data=null, drafts={}, busy=false, picker=null;
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -64,7 +64,7 @@ const BotModels = (() => {
     // A choice of a vendor without a list, or one typed by hand, still gets every level.
     const levelsOf=(name,model)=>{
       const found=data.vendors.find(v=>v.id===name)?.models.find(m=>m.id===model);
-      const efforts=found ? found.efforts : name==='deepseek' || name==='agy' && /-(low|medium|high|xhigh|max)$/.test(model) ? [] : ['low','medium','high','xhigh','max'];
+      const efforts=found ? found.efforts : name==='deepseek' || name==='agy' && /-(low|medium|high|xhigh|max)$/.test(model) ? [] : name==='gemini' ? ['low','medium','high'] : ['low','medium','high','xhigh','max'];
       return efforts.length ? ['',...efforts] : [];
     };
     const linked=()=>data.vendors.filter(v=>v.state==='on').map(v=>v.id);

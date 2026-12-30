@@ -5,7 +5,7 @@ Crawl deal, coupon tại Mỹ và Việt Nam, grand opening tại Mỹ theo **Gu
 ## Chạy
 
 ```sh
-export PYTHONPATH=src
+export PYTHONPATH=src:../common/src
 python3 -m nexora_deals --data /data/repos/nexora-bot-hub/data/deals crawl --target 20        # chỉ deals/coupons Mỹ
 python3 -m nexora_deals --data /data/repos/nexora-bot-hub/data/deals crawl --market VN       # chỉ Việt Nam
 python3 -m nexora_deals --data /data/repos/nexora-bot-hub/data/deals daily --activity /data/repos/nexora-bot-hub/data/bot-activity   # Mỹ, Việt Nam, grand opening

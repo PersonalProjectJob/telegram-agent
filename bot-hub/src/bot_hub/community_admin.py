@@ -13,6 +13,8 @@ from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from agentfleet_common import decision
+
 from .timeutil import iso
 
 BOT_ID = "nexora-community"
@@ -531,6 +533,17 @@ class CommunityAdmin:
 
         _atomic_write(self.runtime_config_path, clean)
         return self.get_runtime_config()
+
+    def get_decision(self) -> dict:
+        """The guidance of the deciding agent; the bot reads it at the start of each batch."""
+        return dict(decision.read(self.runtime_config_path.parent), longest=decision.LONGEST,
+                    default=decision.DEFAULT.read_text("utf-8").strip())
+
+    def save_decision(self, payload: object) -> dict:
+        if not isinstance(payload, dict) or payload.keys() != {"text", "enabled"}:
+            raise ValueError("Dữ liệu điều phối không hợp lệ.")
+        decision.save(self.runtime_config_path.parent, payload["text"], payload["enabled"])
+        return self.get_decision()
 
     def reset_runtime_config(self) -> dict:
         if self.runtime_config_path.is_file():

@@ -1,4 +1,4 @@
-"""Optional research agent: a vendor CLI's OAuth login (Codex, Claude, agy) or the DeepSeek API key of Bot Hub.
+"""Optional research agent: a vendor CLI's OAuth login (Codex, Claude, agy) or an API key of Bot Hub (DeepSeek, Gemini).
 
 The agent only finds pages and quotes them. It never decides, writes files or runs
 commands: callers re-open every page and check each quote before using anything.
@@ -22,7 +22,7 @@ ENVIRONMENT = set('PATH PATHEXT HOME USER LOGNAME USERNAME USERPROFILE HOMEDRIVE
                   'DBUS_SESSION_BUS_ADDRESS HTTP_PROXY HTTPS_PROXY NO_PROXY SSL_CERT_FILE '
                   'SSL_CERT_DIR NODE_EXTRA_CA_CERTS'.split())
 LOGIN = {'codex': 'codex login --device-auth', 'claude': 'claude auth login', 'agy': 'agy',
-         'deepseek': 'save the key again in Bot Hub'}
+         'deepseek': 'save the key again in Bot Hub', 'gemini': 'save the key again in Bot Hub'}
 
 
 class AgentUnavailable(RuntimeError):
@@ -34,9 +34,7 @@ def _codex(folder, item, schema, prompt):
     args = ['codex', 'exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config',
             '--ignore-rules', '--sandbox', 'read-only', '--disable', 'shell_tool',
             '--disable', 'apps', '-c', 'web_search="live"', '--color', 'never',
-            '--output-schema', 'schema.json', '--output-last-message', 'answer.json']
-    if item.get('provider') == 'codex':
-        args.append('--json')
+            '--json', '--output-schema', 'schema.json', '--output-last-message', 'answer.json']
     if item.get('model'):
         args += ['--model', item['model']]
     if item.get('effort'):
@@ -68,12 +66,17 @@ def _agy(folder, item, schema, prompt):
     return args + ['--print', prompt], ''
 
 
-def _deepseek(folder, item, schema, prompt):
+def _paid(folder, item, schema, prompt):
+    try:
+        from agentfleet_common import paid
+    except ImportError:
+        raise FileNotFoundError('common/src is not on PYTHONPATH') from None
     prompt += '\n\nReply with JSON only, matching this schema:\n' + json.dumps(schema)
-    return [sys.executable, str(Path(__file__).with_name('deepseek.py')), item.get('model') or 'deepseek-flash'], prompt
+    model = item.get('model') or {'deepseek': 'deepseek-flash', 'gemini': 'gemini-4-hydrogen'}[item['vendor']]
+    return [sys.executable, paid.__file__, item['vendor'], model, item.get('effort') or '', 'web'], prompt
 
 
-VENDORS = {'codex': _codex, 'claude': _claude, 'agy': _agy, 'deepseek': _deepseek}
+VENDORS = {'codex': _codex, 'claude': _claude, 'agy': _agy, 'deepseek': _paid, 'gemini': _paid}
 
 
 def _answer(folder, output):
@@ -102,11 +105,20 @@ def _shaped(answer, schema):
     return answer
 
 
+def recorder(data, run_id):
+    """Keeps what each call used for the cost page of Bot Hub. Without common/src on PYTHONPATH it stays unknown."""
+    try:
+        from agentfleet_common.usage import Local
+    except ImportError:
+        return None
+    return Local('deals', run_id, Path(data) / 'ai-usage')
+
+
 class Agent:
     """Try the configured vendors in order: [{"vendor", "model", "effort"}]."""
 
-    def __init__(self, vendors, timeout=900, total=2400, run=subprocess.run, log=print, telemetry=None):
-        self.telemetry = telemetry
+    def __init__(self, vendors, timeout=900, total=2400, run=subprocess.run, log=print, telemetry=None, usage=None):
+        self.telemetry, self.usage = telemetry, usage  # the Listener's record, or the bot's own
         unknown = [item.get('vendor') for item in vendors if item.get('vendor') not in VENDORS]
         if unknown:
             raise ValueError(f'unknown agent vendor: {unknown}')
@@ -125,9 +137,15 @@ class Agent:
                    if key.upper() in ENVIRONMENT or key.startswith('LC_')}
             with tempfile.TemporaryDirectory(prefix='deals-agent-') as temporary:
                 folder = Path(temporary)
-                args, stdin = VENDORS[name](folder, item, schema, prompt)
+                try:
+                    args, stdin = VENDORS[name](folder, item, schema, prompt)
+                except FileNotFoundError:
+                    failures.append(f'{name}: not installed')
+                    self.log('agent ' + failures[-1])
+                    continue
                 args[0] = shutil.which(args[0]) or args[0]
-                attempt = self.telemetry.attempt("research", item) if self.telemetry else None
+                managed, recorder = bool(self.telemetry), self.telemetry or self.usage
+                attempt = recorder.attempt("research", item) if recorder else None
                 result = "error"
                 try:
                     done = self.run(args, input=stdin, cwd=folder, env=env, capture_output=True,
@@ -140,7 +158,7 @@ class Agent:
                                 continue
                             if name != "codex" or isinstance(envelope, dict) and envelope.get("type") == "turn.completed":
                                 attempt.observe(envelope)
-                    if done.returncode and not done.stdout.lstrip().startswith('{'):
+                    if done.returncode and (name == 'codex' or not done.stdout.lstrip().startswith('{')):
                         raise ValueError(f'exit code {done.returncode}; try: {LOGIN[name]}')
                     answer = _shaped(_answer(folder, done.stdout), schema)
                 except FileNotFoundError:
@@ -149,10 +167,10 @@ class Agent:
                     result = "timeout"
                     failures.append(f'{name}: no answer in {limit:.0f} s')
                 except (ValueError, OSError) as error:
-                    failures.append(f'{name}: invalid response' if attempt else f'{name}: {error}')
+                    failures.append(f'{name}: invalid response' if managed else f'{name}: {error}')
                 else:
                     result = "ok"
-                    observed = attempt.row["model"] if attempt else item.get("model")
+                    observed = attempt.row["model"] if managed else item.get("model")
                     self.used = {'vendor': name, 'model': observed or 'Chưa xác định'}
                     return answer
                 finally:

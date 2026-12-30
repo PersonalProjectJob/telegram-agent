@@ -60,7 +60,7 @@ function el(tag, attrs, ...children) {
 function vendorLogo(vendor, model = '') {
   const maker = vendor === 'agy' && /^(gemini|claude|gpt)/.exec(model)?.[1];
   const name = { gemini: 'gemini', claude: 'claude', gpt: 'openai' }[maker]
-    || { codex: 'openai', claude: 'claude', agy: 'antigravity', deepseek: 'deepseek' }[vendor];
+    || { codex: 'openai', claude: 'claude', agy: 'antigravity', deepseek: 'deepseek', gemini: 'gemini' }[vendor];
   return el('img', { class: 'vendor-logo', src: `/static/vendor-${name}.svg`, alt: '', width: '20', height: '20', 'data-logo': name });
 }
 
@@ -392,6 +392,51 @@ function renderDetailHeader() {
 
 class Unauthorized extends Error {}
 
+let confirming = null;
+
+/** Asks for the admin password. One dialog, also when several requests need it at once. */
+function confirmAdmin() {
+  confirming ||= new Promise((resolve, reject) => {
+    let result = Object.assign(new Error('Chưa xác nhận mật khẩu quản trị nên chưa có gì thay đổi.'), { status: 428 });
+    const input = el('input', { id: 'admin-confirm', type: 'password', autocomplete: 'current-password', required: 'true' });
+    const errorBox = el('p', { class: 'error-text', role: 'alert' });
+    const submit = el('button', { type: 'submit', class: 'btn primary' }, 'Xác nhận');
+    const cancel = el('button', { type: 'button', class: 'btn' }, 'Huỷ');
+    const form = el('form', { class: 'modal-form' },
+      el('h2', { id: 'admin-confirm-title' }, 'Nhập mật khẩu quản trị'),
+      el('p', { class: 'muted' }, 'Cần khi sửa, thay hoặc xoá thông tin đang có. Nhập một lần, dùng được trong 15 phút.'),
+      el('div', { class: 'field' }, el('label', { for: 'admin-confirm' }, 'Mật khẩu quản trị'), input),
+      errorBox, el('div', { class: 'dialog-actions' }, cancel, submit));
+    const dialog = el('dialog', { 'aria-labelledby': 'admin-confirm-title' }, form);
+    cancel.addEventListener('click', () => dialog.close());
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      errorBox.textContent = '';
+      try {
+        await apiJson('/api/admin/confirm', { method: 'POST', body: JSON.stringify({ password: input.value }) });
+        result = null;
+        dialog.close();
+      } catch (error) {
+        if (error instanceof Unauthorized) { result = error; dialog.close(); return; }
+        errorBox.textContent = error.status ? error.message : 'Chưa gửi được yêu cầu. Hãy thử lại.';
+        submit.disabled = false;
+        input.select();
+      }
+    });
+    dialog.addEventListener('close', () => {
+      input.value = '';
+      dialog.remove();
+      confirming = null;
+      if (result) reject(result); else resolve();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    input.focus();
+  });
+  return confirming;
+}
+
 async function apiJson(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (options.body !== undefined && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
@@ -403,6 +448,10 @@ async function apiJson(url, options = {}) {
   });
   if (response.status === 401) throw new Unauthorized();
   if (response.status === 404 && !options.method) return null;
+  if (response.status === 428) {
+    await confirmAdmin();
+    return apiJson(url, options);
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(data.error || `HTTP ${response.status}`), {status:response.status});
   return data;
@@ -1176,14 +1225,43 @@ async function loadCommunityRuntimeTab() {
     if (rt.managed) resetRtBtn.disabled = true;
     const rtCard = panel('Tham số hoạt động (runtime-config.json)', 'cr-form', rtForm);
 
-    // 3. Community timers
+    // 3. The agent that decides, and its Markdown
+    const dc = await apiJson('/api/community/decision');
+    const dcText = el('textarea', { id: 'dc-text', rows: '18', maxlength: String(dc.longest), spellcheck: 'false', required: 'true' });
+    dcText.value = dc.text;
+    const dcOn = el('input', { type: 'checkbox', id: 'dc-on' });
+    dcOn.checked = dc.enabled;
+    const dcReset = el('button', { type: 'button', class: 'btn' }, 'Nạp lại bản mặc định');
+    dcReset.addEventListener('click', () => { dcText.value = dc.default; showToast('Đã nạp bản mặc định vào ô soạn. Bấm Lưu để áp dụng.'); });
+    const dcForm = el('form', { class: 'modal-form' },
+      el('label', { class: 'check-item' }, dcOn, 'Dùng Agent điều phối'),
+      el('p', { class: 'muted' }, dc.enabled
+        ? 'Agent đang chọn DNA nào làm gì, với bài nào, theo hướng dẫn bên dưới. Danh sách Priority DNA chỉ còn quyết định DNA nào vào nhóm chạy trước.'
+        : 'Đang tắt: code chia bài lần lượt cho các DNA. Bật lên để Agent quyết định theo hướng dẫn bên dưới.'),
+      el('div', { class: 'field' }, el('label', { for: 'dc-text' }, 'Hướng dẫn cho Agent (Markdown)'), dcText,
+        el('span', { class: 'hint' }, 'Áp dụng từ nhóm DNA kế tiếp. Thời gian chờ, bài chặn, duyệt nội dung và kiểm tra trùng ý vẫn do hệ thống giữ. Agent lỗi thì code chia bài như cũ.')),
+      el('div', { class: 'dialog-actions' }, dcReset, el('button', { type: 'submit', class: 'btn primary' }, 'Lưu')));
+    dcForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await apiJson('/api/community/decision', { method: 'PUT', body: JSON.stringify({ text: dcText.value, enabled: dcOn.checked }) });
+        showToast(dcOn.checked ? 'Đã lưu. Agent điều phối đang bật.' : 'Đã lưu. Agent điều phối đang tắt.');
+        loadCommunityRuntimeTab();
+      } catch (err) {
+        if (err instanceof Unauthorized) return showLogin();
+        showToast(err.message || 'Lưu thất bại.', 'error');
+      }
+    });
+    const dcCard = panel('Agent điều phối (decision.md)', 'cr-decision', dcForm);
+
+    // 4. Community timers
     const commTimers = (sched?.timers || []).filter((t) => t.unit.startsWith('nexora-community-'));
     const schedCard = panel('Lịch chạy Community', 'cr-schedules',
       commTimers.length
         ? el('div', { class: 'schedule-list' }, commTimers.map((t) => scheduleCard(t, loadCommunityRuntimeTab)))
         : el('p', { class: 'muted' }, 'Chưa tìm thấy timer Community nào.'));
 
-    host.replaceChildren(actionsCard, rtCard, schedCard);
+    host.replaceChildren(actionsCard, dcCard, rtCard, schedCard);
     loadActionLogs();
   } catch (err) {
     if (err instanceof Unauthorized) return showLogin();

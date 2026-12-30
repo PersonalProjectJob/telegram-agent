@@ -6,6 +6,10 @@ const BotAgents = (() => {
     unknown:['Chưa rõ trạng thái','warn'], invalid:['Khóa bị từ chối','bad']};
   let request=0, timer, data=null, form=null, shownRows='', shownJob='', watching=null, notice=null;
   let rows, tools;
+  const keyed={deepseek:['DeepSeek','https://platform.deepseek.com/api_keys','Tạo khóa tại DeepSeek ↗'],
+    gemini:['Gemini','https://aistudio.google.com/api-keys','Tạo khóa tại Google AI Studio ↗']};
+  const names={USD:'USD ($)',CNY:'CNY (¥)'}, highest={USD:1000,CNY:7000};
+  const spending=now=>now ? 'Tháng này '+spendMoney(now.used,now.currency)+' / trần '+spendMoney(now.cap,now.currency) : 'Không đọc được sổ chi phí, bot tạm ngừng dùng khóa này';
   const running = () => Boolean(data?.job && !['done','failed','cancelled'].includes(data.job.phase));
   const text = value => el('small',{class:'muted'},value);
   const button = (title,click,kind='') => {
@@ -28,7 +32,7 @@ const BotAgents = (() => {
     tools=el('div',{class:'agent-tools',hidden:'true'});
     $('agent-panel').replaceChildren(el('section',{class:'card ai-section'},
       el('div',{class:'ai-head'},el('h2',null,'Tài khoản Agent'),button('Kiểm tra lại',()=>load(true))),
-      el('div',null,text('Codex, Claude và agy đăng nhập bằng gói thuê bao. DeepSeek dùng khóa API, trả tiền theo lượng dùng. Mỗi hãng một tài khoản.')),
+      el('div',null,text('Codex, Claude và agy đăng nhập bằng gói thuê bao. DeepSeek và Gemini API dùng khóa, tính tiền theo lượng dùng. Mỗi hãng một tài khoản.')),
       rows,tools));
     $('agent-panel').hidden=false;
   }
@@ -41,44 +45,56 @@ const BotAgents = (() => {
 
   function openForm(action,vendor) {
     form={action,vendor};
-    const connect=action==='connect';
-    const password=el('input',{id:'agent-password',type:'password',autocomplete:'current-password',required:'true'});
+    const connect=action==='connect', limit=action==='cap', [maker,site,link]=keyed[vendor.id]||[];
     const key=connect && vendor.key && el('input',{id:'agent-key',type:'password',autocomplete:'off',maxlength:'210',required:'true'});
+    const cap=(limit || key) && el('input',{id:'agent-cap',type:'number',min:'0',max:'1000',step:'0.01',required:'true',value:String(vendor.spend?.cap ?? 10)});
+    const currencies=vendor.currencies||['USD'], current=vendor.spend?.currency||'USD';
+    const currency=cap && currencies.length>1 && el('select',{id:'agent-currency','aria-label':'Loại tiền'},...currencies.map(id=>el('option',{value:id},names[id])));
+    if (currency) {
+      currency.value=current;
+      cap.max=String(highest[current]);
+      currency.addEventListener('change',()=>{ cap.max=String(highest[currency.value]); cap.value=''; cap.focus(); }); // 10 USD is not 10 CNY
+    }
     const error=el('p',{class:'error-text',role:'alert'});
-    const submit=el('button',{type:'submit',class:'btn '+(connect?'primary':'danger')},connect?'Kết nối':'Gỡ tài khoản');
-    const node=el('form',{class:'modal-form','aria-label':(connect?'Kết nối ':'Gỡ ')+vendor.label},
-      el('strong',null,(connect?'Kết nối ':'Gỡ ')+vendor.label),
-      el('p',null,vendor.key
-        ? (connect?'Khóa được kiểm tra với DeepSeek trước khi lưu trên máy chủ. Khóa đang dùng giữ nguyên nếu khóa mới bị từ chối.'
-          :'Xóa khóa khỏi máy chủ. Khóa vẫn còn hiệu lực tại DeepSeek cho tới khi bạn xóa ở đó.')
+    const submit=el('button',{type:'submit',class:'btn '+(connect||limit?'primary':'danger')},limit?'Lưu trần':connect?'Kết nối':'Gỡ tài khoản');
+    const verb=limit?'Trần chi phí · ':connect?'Kết nối ':'Gỡ ';
+    const node=el('form',{class:'modal-form','aria-label':verb+vendor.label},
+      el('strong',null,verb+vendor.label),
+      el('p',null,limit
+        ? 'Tổng tiền của khóa này trong một tháng, cộng dồn mọi lần gọi của tất cả bot. Khi hết phần còn lại, bot không gọi nữa và chuyển sang model dự phòng cho tới đầu tháng sau.'
+        : vendor.key
+        ? (connect?'Khóa được kiểm tra với '+maker+' trước khi lưu trên máy chủ. Khóa đang dùng giữ nguyên nếu khóa mới bị từ chối.'
+            +(vendor.id==='gemini'?' Hãy tạo khóa trong đúng dự án được nhận khoản tín dụng hằng tháng.':'')
+          :'Xóa khóa khỏi máy chủ. Khóa vẫn còn hiệu lực tại '+maker+' cho tới khi bạn xóa ở đó.')
         : connect
         ? (vendor.state==='on'?'Đăng nhập mới sẽ thay tài khoản đang dùng khi hoàn tất. ':'')+'Áp dụng cho lần chạy tiếp theo của '+vendor.used_by+'.'
         : 'Xóa đăng nhập khỏi máy chủ. '+vendor.used_by+' sẽ không gọi được hãng này cho tới khi kết nối lại.'),
       !vendor.key && data.managed.length>0 && el('p',null,'Listener đang quản lý phân bổ model. Khi đổi tài khoản, hãy đối chiếu lại tài khoản tại Listener trước khi chạy bot.'),
-      key && el('div',{class:'field'},el('label',{for:'agent-key'},'Khóa API DeepSeek'),key,
-        el('a',{href:'https://platform.deepseek.com/api_keys',target:'_blank',rel:'noopener noreferrer'},'Tạo khóa tại DeepSeek ↗')),
-      data.password && el('div',{class:'field'},el('label',{for:'agent-password'},'Mật khẩu quản trị'),password),
+      key && el('div',{class:'field'},el('label',{for:'agent-key'},'Khóa API '+maker),key,
+        el('a',{href:site,target:'_blank',rel:'noopener noreferrer'},link)),
+      cap && el('div',{class:'field'},el('label',{for:'agent-cap'},'Trần tổng chi phí mỗi tháng'+(currency?'':' (USD)')),currency?el('div',{class:'agent-answer'},cap,currency):cap,
+        currency && text('Chọn đúng loại tiền của tài khoản '+maker+'. Tiền đã dùng được tính lại theo bảng giá của loại tiền đó.'),
+        !limit && text('Cộng dồn mọi lần gọi của tất cả bot. Chạm trần thì bot ngừng gọi khóa này tới đầu tháng sau.')),
       error,el('div',{class:'ai-line'},submit,button('Đóng',closeForm)));
     node.addEventListener('submit',async event=>{
       event.preventDefault();
       submit.disabled=true;
       error.textContent='';
       notice=null;
-      const body={vendor:vendor.id,...(data.password?{password:password.value}:{}),...(key?{key:key.value}:{})};
-      password.value='';
+      const body={vendor:vendor.id,...(key?{key:key.value}:{}),...(cap?{cap:cap.valueAsNumber,currency:currency?currency.value:'USD'}:{})};
       const failure=await send(action,body);
       if (failure===null) return;
       submit.disabled=false;
-      if (failure) { error.textContent=failure; (data.password?password:key || submit).focus(); return; }
+      if (failure) { error.textContent=failure; (key || submit).focus(); return; }
       if (connect && !vendor.key) watching='new'; // it may end before the first reading
-      else showToast((connect?'Đã kết nối ':'Đã gỡ ')+vendor.label+'.');
+      else showToast((limit?'Đã lưu trần chi phí ':connect?'Đã kết nối ':'Đã gỡ ')+vendor.label+'.');
       form=null;
       shownJob='';
       await load();
     });
     tools.replaceChildren(node);
     tools.hidden=false;
-    (key || (data.password?password:submit)).focus();
+    (key || cap || submit).focus();
   }
 
   /** '' when accepted, the reason when refused, null when this page no longer shows the panel. */
@@ -105,6 +121,7 @@ const BotAgents = (() => {
       const busy=working && data.job.vendor===vendor.id;
       const actions=vendor.state==='missing' || vendor.outdated || busy ? [] : [
         button(vendor.state==='on'?'Kết nối lại':'Kết nối',()=>openForm('connect',vendor),vendor.state==='on'?'':'primary'),
+        vendor.key && vendor.state!=='off' && button('Trần',()=>openForm('cap',vendor)),
         (vendor.state==='on' || vendor.state==='invalid') && button('Gỡ',()=>openForm('logout',vendor))];
       for (const node of actions) if (node) {
         node.disabled=working;
@@ -113,7 +130,7 @@ const BotAgents = (() => {
       return el('div',{class:'agent-row'},
         el('div',{class:'agent-who'},vendorLogo(vendor.id),el('div',{class:'ai-block'},el('strong',null,vendor.label),text(vendor.used_by?'Dùng cho '+vendor.used_by:'Chưa có bot nào dùng'))),
         el('span',{class:'ai-pill '+(busy?'warn':tone)},busy?'Đang kết nối':label),
-        text([vendor.account,vendor.method,vendor.outdated && 'CLI bản cũ, chưa đăng nhập được từ Bot Hub'].filter(Boolean).join(' · ')),
+        text([vendor.account,vendor.method,vendor.key && vendor.state!=='off' && spending(vendor.spend),vendor.outdated && 'CLI bản cũ, chưa đăng nhập được từ Bot Hub'].filter(Boolean).join(' · ')),
         el('div',{class:'agent-actions'},...actions));
     }));
   }

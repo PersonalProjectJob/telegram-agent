@@ -21,7 +21,7 @@ RESULTS = {
     "verified": "Đã xác minh", "already_present": "Đã có sẵn", "skip": "Bỏ lượt",
     "dry_run": "Chạy thử", "ready": "Sẵn sàng", "sending": "Đang gửi",
     "session_verified": "Phiên hợp lệ", "session_renewed": "Đã đăng nhập lại", "no_session": "Thiếu phiên đăng nhập",
-    "reconcile_required": "Cần đối soát", "candidate_assigned": "Đã phân bài",
+    "reconcile_required": "Cần đối soát", "candidate_assigned": "Đã phân bài", "planned": "Điều phối đã giao",
     "reply_found": "Có phản hồi", "source_pause": "Tạm dừng nguồn",
     "target_unavailable": "Không mở được bài", "target_deferred": "Hoãn xử lý",
     "target_changed": "Bài đã thay đổi", "not_reviewed": "Chưa duyệt", "blocked": "Bị chặn",
@@ -203,7 +203,7 @@ def activity_bots(accounts: list[dict], path: Path | None, day: date, selected: 
             if recent:
                 run = {"error": "failed", "action": "warning", "ok": "ok",
                        "warning": "warning", "unknown": "unknown"}[_level(recent[1])]
-                if recent[1] in {"ready", "sending", "candidate_assigned"}:
+                if recent[1] in {"ready", "sending", "candidate_assigned", "planned"}:
                     run = "running"
             history.append({"day": dt.isoformat(), "status": run})
         bot = dict(id=bot_id, dna=dna, day=day.isoformat(), name=f"{dna} · {account['display_name']}",

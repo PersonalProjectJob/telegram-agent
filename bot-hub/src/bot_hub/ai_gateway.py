@@ -50,6 +50,7 @@ class Gateway:
         self.demo = config.demo
         self.enabled = config.management.enabled
         self.managed, self.request, self.link = set(), None, None
+        self.local = None  # LocalCosts of a Hub without a Listener, set by the server
         if self.demo:
             if not is_loopback(config.host):
                 raise ConfigError("demo requires loopback")
@@ -73,6 +74,9 @@ class Gateway:
                 raise ConfigError("invalid Listener AI configuration") from None
 
     def call(self, op, data):
+        if self.local and not self.request:
+            require(op == "costs",503)
+            return self.local.costs(data)
         require(self.request,503)
         read = op in ("resources","costs")
         require(read or self.enabled,403)

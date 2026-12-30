@@ -31,6 +31,7 @@ Trang quản trị **tập trung** cho các bot trên máy chủ (Nexora Deals, 
    - **Hệ thống & Khẩn cấp**: CPU load, RAM, Disk, uptime máy & Bot Hub, trạng thái khóa **NailHub Source Mirror**, nút **Tạm dừng khẩn cấp toàn bộ bot** (tắt và dừng mọi unit/timer scope `user` điều khiển được, không dừng `bot-hub.service`).
    - **Nhật ký thao tác (`audit.jsonl`)**: lưu mọi hành động quản trị & đăng nhập (không bao giờ ghi mật khẩu/secret/cookie).
    - **Đổi mật khẩu trên web**: xác minh mật khẩu hiện tại (có rate-limit), áp dụng hash `scrypt` ngay trong RAM (không cần restart) và thu hồi toàn bộ phiên cũ khác.
+   - **Xác nhận mật khẩu khi thay đổi**: nạp mới (kết nối hãng chưa có, thêm persona, lưu mật khẩu Nexora lần đầu) không hỏi. Sửa, thay hoặc xóa thông tin đang có, gồm model, lịch, cấu hình, persona và nội dung đã đăng, thì máy chủ trả `428` và trang hỏi mật khẩu quản trị. Mỗi lần nhập đúng (kể cả lúc đăng nhập) có hiệu lực 15 phút trong phiên đó, qua `POST /api/admin/confirm`. Chạy, dừng, bật tắt bot và chạy thử không hỏi.
 
 ## Cấu hình
 
@@ -41,7 +42,7 @@ Sao chép `config.example.json` sang `/data/repos/nexora-bot-hub/config/config.j
 - `demo` (mặc định `false`) gắn nhãn dữ liệu minh họa trên giao diện và báo cáo ngày khi dùng dữ liệu mẫu cục bộ.
 - `password_file`: file chứa hash `scrypt` (quyền `0600`). Tạo/đổi mật khẩu bằng:
   ```sh
-  PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src python3 -m bot_hub set-password --config /data/repos/nexora-bot-hub/config/config.json
+  PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src:/data/repos/nexora-bot-hub/common/src python3 -m bot_hub set-password --config /data/repos/nexora-bot-hub/config/config.json
   ```
 - `management`:
   - `enabled`: `true` để bật các API ghi và điều khiển (mặc định `false` — chỉ đọc).
@@ -58,7 +59,7 @@ Sao chép `config.example.json` sang `/data/repos/nexora-bot-hub/config/config.j
 ## Chạy & dịch vụ systemd
 
 ```sh
-export PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src
+export PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src:/data/repos/nexora-bot-hub/common/src
 python3 -m bot_hub --config /data/repos/nexora-bot-hub/config/config.json
 ```
 
@@ -84,18 +85,20 @@ bash bot-hub/scripts/install-agents.sh
 
 CLI nằm trong `~/.local/share/bot-agents/bin`. `bot-hub.service` và `nexora-deals.service` đã đặt thư mục này đầu `PATH`. Các unit của Community trỏ `NEXORA_AGY_CLI` tới cùng `agy` này. Bot cần agy 1.6 trở lên vì dùng `--no-server`.
 
-1. Bấm **Kết nối**, nhập mật khẩu quản trị nếu Hub có `password_file`.
+1. Bấm **Kết nối**. Thay tài khoản đang dùng thì cần mật khẩu quản trị, xem phần Quản trị ở trên.
 2. Mở trang đăng nhập. Codex hiện mã để nhập trên trang của hãng. Claude và agy trả một mã để dán lại vào Hub. Phiên hết hạn sau 15 phút.
 3. **Gỡ** xóa đăng nhập của CLI khỏi máy chủ. Bot dùng hãng đó sẽ lỗi cho tới khi kết nối lại.
 
 - **DeepSeek** dùng khóa API. Hub gọi `GET https://api.deepseek.com/user/balance` để kiểm tra khóa và đọc số dư, sau đó mới lưu vào `~/.config/bot-agents/deepseek.json` (quyền `0600`). Community đọc khóa này khi có tác vụ chọn DeepSeek.
+- **Gemini API** dùng khóa của [Google AI Studio](https://aistudio.google.com/api-keys), tách biệt với gói đăng ký của agy. Hub đọc danh sách model để kiểm tra khóa (không tốn tiền) rồi lưu vào `~/.config/bot-agents/gemini.json`. Google không cho đọc số dư bằng khóa. Chỉ dùng được model có giá trong `spend.py`.
+- **Trần chi phí** áp dụng cho mỗi khóa API (DeepSeek, Gemini): tổng tiền cộng dồn trong một tháng dương lịch theo giờ Việt Nam, chung cho mọi bot và cả lần chạy thử. Phải nhập khi kết nối, mặc định 10 USD. Chỉ Owner, người có mật khẩu quản trị, đổi được bằng nút **Trần**. DeepSeek chọn được USD hoặc CNY theo loại tiền của tài khoản, tính theo bảng giá chính thức của loại tiền đó; Gemini dùng USD. Đổi loại tiền thì phải nhập lại số tiền. `agentfleet_common/paid.py` là nơi duy nhất gửi khóa tới model. Trước mỗi lần gọi, nó giữ trước mức cao nhất có thể trong `~/.config/bot-agents/spend.sqlite3`; phần còn lại không đủ thì không gửi. Gọi xong thì thay bằng chi phí thật. Lần gọi bị ngắt giữa chừng giữ nguyên mức cao nhất. Không đọc được sổ thì không gửi. Riêng tác vụ tìm web, hãng tự đọc trang và không có tham số giới hạn, nên phần này giữ trước 300.000 token; một lần tìm lớn hơn mức đó có thể vượt trần đúng phần chênh lệch.
 - Mỗi hãng có một tài khoản, là tài khoản mặc định mà bot đang dùng. Đăng nhập mới thay tài khoản cũ khi hoàn tất. Hủy hoặc lỗi thì giữ tài khoản cũ. `codex login` xóa đăng nhập cũ ngay khi bắt đầu, nên Hub chạy lệnh này trong thư mục tạm bên trong `CODEX_HOME` rồi mới thay `auth.json`.
 - agy cần bản có lệnh `login` (đã thử 1.6.4). Với bản cũ như 1.5.9, Hub chỉ hiện trạng thái và ẩn các nút.
 - Link, mã và mật khẩu không được ghi vào nhật ký. Email hiển thị ở dạng che. Chỉ link tới đúng trang đăng nhập của hãng mới được hiện.
 - Khi Hub chạy bằng systemd, mỗi lệnh CLI là một user unit tạm (`systemd-run --user`), để có cùng môi trường với bot và không bị `MemoryDenyWriteExecute` của `bot-hub.service` chặn. Các biến khóa API bị loại.
 - Nếu Listener quản lý phân bổ model (`ai.managed`), đổi tài khoản tại đây không cập nhật `bindings` của Listener. Dừng bot và đối chiếu lại như bước 2 bên dưới.
 
-API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor`, `password`, riêng DeepSeek thêm `key` khi kết nối. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`, khóa DeepSeek là chuỗi `sk-` bất kỳ kết thúc bằng `demo`.
+API: `GET /api/agents` (`?fresh=1` để đọc lại), `POST /api/agents/connect` và `/logout` nhận `vendor`, riêng DeepSeek và Gemini thêm `key`, `cap` khi kết nối. `POST /api/agents/answer` nhận `job`, `text`. `POST /api/agents/cancel` nhận `job`. Bản demo dùng CLI giả, mã để dán là `demo`, khóa DeepSeek là chuỗi `sk-` bất kỳ kết thúc bằng `demo`.
 
 ## Model cho BOT
 
@@ -103,10 +106,11 @@ Cũng ở trang **AI & Provider**: mỗi tác vụ chọn một model chính và
 
 | Tác vụ | Hãng | Nơi lưu |
 |---|---|---|
-| `deals.research` | Codex, Claude, agy, DeepSeek | `vendors` trong `agent.json` của Deals |
-| `community.draft`, `community.review`, `community.similarity` | Codex, Claude, agy, DeepSeek | `models.json` cạnh `runtime-config.json` |
+| `deals.research` | Codex, Claude, agy, DeepSeek, Gemini API | `vendors` trong `agent.json` của Deals |
+| `community.plan`, `community.draft`, `community.review`, `community.similarity` | Codex, Claude, agy, DeepSeek, Gemini API | `models.json` cạnh `runtime-config.json` |
 
 - Deals dùng công cụ tìm web có sẵn của DeepSeek. Chỉ `deepseek-flash` tìm được; model khác bị hãng từ chối (HTTP 400) nên bị khóa trong bảng chọn.
+- Gemini API tìm web bằng Google Search và URL context của Google. Google miễn phí 5.000 lượt tìm mỗi tháng, sau đó 14 USD cho 1.000 lượt; phần vượt được tính vào trần nhưng chưa hiện trong từng lần gọi.
 - Model agy có mức suy luận trong tên (`…-high`) thì không gửi thêm mức suy luận, vì agy từ chối.
 - Tác vụ Community chưa có trong `models.json` vẫn dùng `agy_model` của `runtime-config.json`.
 - **Chạy thử** gọi lệnh `try-model` của bot trong môi trường systemd của bot, gửi một câu hỏi ngắn tới từng model đang chọn, kể cả khi chưa lưu. Lần thử tính vào hạn mức hoặc số dư.
@@ -118,11 +122,23 @@ API: `GET /api/models` (`?fresh=1` để đọc lại danh sách), `POST /api/mo
 
 ## Đăng nhập Nexora cho persona
 
-Tab **Personas** của Nexora Community có nút **Đăng nhập Nexora**. Hub chuyển mật khẩu qua stdin cho `nexora_community runner --login`, chạy trong user unit tạm với môi trường của `audit_service`. Hub không ghi mật khẩu vào file hay nhật ký; bot lưu mật khẩu sau khi đăng nhập thành công. API: `GET /api/community/login`, `POST /api/community/login/{connect,forget}`, cần mật khẩu quản trị. Chi tiết trong `community/README.md`.
+Tab **Personas** của Nexora Community có nút **Đăng nhập Nexora**. Hub chuyển mật khẩu qua stdin cho `nexora_community runner --login`, chạy trong user unit tạm với môi trường của `audit_service`. Hub không ghi mật khẩu vào file hay nhật ký; bot lưu mật khẩu sau khi đăng nhập thành công. API: `GET /api/community/login`, `POST /api/community/login/{connect,forget}`. Chi tiết trong `community/README.md`.
+
+## Agent điều phối của Community
+
+Tab **Cài đặt hoạt động** có mục **Agent điều phối**: một file Markdown (`decision.md` trong `data/community-prod`, bản mặc định ở `common/src/agentfleet_common/decision.md`) và công tắc bật/tắt. Khi bật, mỗi nhóm DNA có một lần gọi AI (tác vụ `community.plan`) đọc hướng dẫn, hồ sơ, kết quả 24 giờ, Feed và người đang chờ trả lời, rồi chọn hành động, bài và góc nhìn cho từng DNA. Chỉ DNA được giao mới gọi model soạn nội dung. Quyết định và lý do nằm trong nhật ký của DNA.
+
+Code vẫn giữ: chỉ chọn trong danh sách đã đưa, mỗi bài một DNA, tối đa một bài mới mỗi vòng, thời gian chờ, bài chặn, duyệt vi phạm, kiểm tra trùng ý và xác minh sau khi đăng. Agent lỗi hoặc thiếu thời gian thì chia bài như cũ. So sánh khi chạy thử: đặt `NEXORA_DECIDER=agent` hoặc `code`. API: `GET`, `PUT /api/community/decision` với `text`, `enabled`.
+
+## Chi phí khi không có Listener
+
+Mỗi lần gọi AI, bot ghi một dòng vào `ai-usage/YYYY-MM.jsonl` trong thư mục dữ liệu của nó (`data/deals`, `data/community-prod`): model, số token, kết quả, thời gian. Không ghi prompt, câu trả lời hay tên tài khoản. Lỗi khi ghi không làm hỏng lượt chạy. Unit của bot cần có `common/src` trong PYTHONPATH, thiếu thì bot vẫn chạy nhưng không có số liệu. Các lần bấm Kiểm tra ở mục chọn model cũng được ghi, mã lượt bắt đầu bằng `trial-`.
+
+Tab **Chi phí** đọc các tệp này khi Hub không cấu hình Listener. **Tiền DeepSeek** là tiền trả theo token, tính theo bảng giá có giờ cao điểm (08:00–11:00 và 13:00–17:00 giờ Việt Nam, thứ Hai đến thứ Sáu, giá gấp đôi). Ngày lễ Trung Quốc thật ra tính giá thấp nhưng Hub không biết lịch này, nên số các ngày đó cao hơn thực tế. **Gói đăng ký quy đổi** là giá API tương đương của agy, Codex và Claude, không phải khoản phải trả. Bảng giá ở `common/src/agentfleet_common/spend.py` (DeepSeek, Gemini) và `local_costs.py` (Codex); khi hãng đổi giá cần cập nhật tại đó.
 
 ## Bot AI v1 · Listener Admin 2.1.1
 
-Tích hợp tắt mặc định. Từ thư mục gốc chạy thử trên PowerShell bằng `$env:PYTHONPATH="bot-hub/src"` rồi `python -m bot_hub.ai_demo`. Mở [AI & Provider](http://127.0.0.1:8891/#admin=ai) hoặc [Chi phí](http://127.0.0.1:8891/#admin=costs). Demo dùng thư mục tạm, 10 DNA và 7 dịch vụ mẫu, phiên bản và chi phí trong bộ nhớ. Dừng bằng Ctrl+C. Chỉ bật `demo: true` trên loopback với cấu hình thử riêng. Chế độ này không kết nối Listener. `management.enabled` vẫn quyết định quyền ghi.
+Tích hợp tắt mặc định. Từ thư mục gốc chạy thử trên PowerShell bằng `$env:PYTHONPATH="bot-hub/src;common/src"` rồi `python -m bot_hub.ai_demo`. Mở [AI & Provider](http://127.0.0.1:8891/#admin=ai) hoặc [Chi phí](http://127.0.0.1:8891/#admin=costs). Demo dùng thư mục tạm, 10 DNA và 7 dịch vụ mẫu, phiên bản và chi phí trong bộ nhớ. Dừng bằng Ctrl+C. Chỉ bật `demo: true` trên loopback với cấu hình thử riêng. Chế độ này không kết nối Listener. `management.enabled` vẫn quyết định quyền ghi.
 
 ### Nguồn và phạm vi
 
@@ -186,4 +202,4 @@ StateDirectoryMode=0700
 
 GET `/api/ai/resources`, GET `/api/ai/costs?days=7` (1, 7, 30, 0), hoặc `?day=YYYY-MM-DD` theo giờ Việt Nam. Có thể thêm `until` (Unix giây), `service,dna,task,provider,account,model,result,run_id,scope`. POST `/api/ai/assignments` nhận `{"revision":1,"changes":[{"key":"community.draft","refs":["antigravity:lab:demo-pro"]}]}` trong demo. `refs:null` xóa ngoại lệ. Ưu tiên tác vụ, dịch vụ, rồi `default`. POST `/api/ai/rollback` nhận `revision` và tùy chọn `target` cũ hơn, luôn tạo phiên bản mới. POST `/api/ai/refresh` nhận object rỗng. Các lệnh ghi yêu cầu cùng Origin, phiên hợp lệ, bật quản trị và quyền tại nguồn.
 
-Chạy `python -m unittest discover -s bot-hub/tests -v` với `PYTHONPATH=bot-hub/src`. Đặt `LISTENER_TEST_REPO` tới checkout có commit tham chiếu để kiểm tra phép tính giá và các hàm kiểm tra Host, phiên, Origin, CSRF lấy trực tiếp từ git show tại `f7b698c` trên loopback. Đặt `TEST_OPENSSL` nếu openssl không có trong PATH để kiểm thử mTLS bằng chứng thư tạm. Không gọi AI, không quét quota.
+Chạy `python -m unittest discover -s bot-hub/tests -v` với `PYTHONPATH=bot-hub/src:common/src:community/src`. Đặt `LISTENER_TEST_REPO` tới checkout có commit tham chiếu để kiểm tra phép tính giá và các hàm kiểm tra Host, phiên, Origin, CSRF lấy trực tiếp từ git show tại `f7b698c` trên loopback. Đặt `TEST_OPENSSL` nếu openssl không có trong PATH để kiểm thử mTLS bằng chứng thư tạm. Không gọi AI, không quét quota.

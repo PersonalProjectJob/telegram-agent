@@ -4,7 +4,7 @@
 const PersonaLogins = (() => {
   const sessions={ready:['Phiên có sẵn','ok'],expired:['Phiên hết hạn','error'],missing:['Chưa có phiên','warn']};
   const passwords={none:'Chưa lưu mật khẩu',saved:'Bot tự đăng nhập lại khi hết hạn',rejected:'Mật khẩu đã lưu bị từ chối, hãy nhập lại'};
-  let dialog, rows, error, submit, admin, timer, request=0, needsPassword=false, fields={};
+  let dialog, rows, error, submit, timer, request=0, fields={};
 
   function button(title,click,kind='') {
     const node=el('button',{type:'button',class:'btn sm '+kind},title);
@@ -15,14 +15,12 @@ const PersonaLogins = (() => {
   function build() {
     rows=el('div',{class:'login-list'});
     error=el('p',{class:'error-text',role:'alert'});
-    admin=el('input',{id:'login-admin',type:'password',autocomplete:'current-password'});
     submit=el('button',{type:'submit',class:'btn primary'},'Đăng nhập');
     const form=el('form',{class:'modal-form'},
       el('h2',{id:'login-title'},'Đăng nhập Nexora cho persona'),
       el('p',{class:'muted'},'Nhập mật khẩu Nexora cho tài khoản cần đăng nhập, bỏ trống tài khoản khác. Bot mở trang Nexora, đăng nhập rồi kiểm tra đúng persona. Đăng nhập không đăng bài.'),
       el('p',{class:'muted'},'Khi thành công, mật khẩu được lưu trên máy chủ để bot tự đăng nhập lại. File không mã hóa, chỉ user chạy bot đọc được.'),
       rows,
-      el('div',{class:'field','data-admin':'true'},el('label',{for:'login-admin'},'Mật khẩu quản trị Bot Hub'),admin),
       error,
       el('div',{class:'dialog-actions'},button('Đóng',()=>dialog.close()),submit));
     form.addEventListener('submit',async event=>{
@@ -47,10 +45,9 @@ const PersonaLogins = (() => {
 
   async function send(operation,body) {
     error.textContent='';
-    if (needsPassword && !admin.value) { error.textContent='Cần nhập mật khẩu quản trị Bot Hub.'; admin.focus(); return false; }
     try {
       await apiJson('/api/community/login/'+operation,{method:'POST',
-        body:JSON.stringify({...body,...(needsPassword?{password:admin.value}:{})})});
+        body:JSON.stringify(body)});
       await refresh();
       return true;
     } catch(failure) {
@@ -94,8 +91,6 @@ const PersonaLogins = (() => {
     try {
       const data=await apiJson('/api/community/login');
       if (seq!==request || !dialog) return;
-      needsPassword=data.password;
-      dialog.querySelector('[data-admin]').hidden=!needsPassword;
       if (!Object.keys(fields).length) rows.replaceChildren(...data.accounts.map(row));
       for (const account of data.accounts) if (fields[account.dna]) show(account);
       if (data.running) wait=1500;

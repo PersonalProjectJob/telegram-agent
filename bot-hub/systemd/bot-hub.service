@@ -7,7 +7,7 @@ RequiresMountsFor=/data
 
 [Service]
 WorkingDirectory=/data/repos/nexora-bot-hub/bot-hub
-Environment=PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src
+Environment=PYTHONPATH=/data/repos/nexora-bot-hub/bot-hub/src:/data/repos/nexora-bot-hub/common/src
 # The Agent CLIs of scripts/install-agents.sh come first.
 Environment=PATH=%h/.local/share/bot-agents/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/python3 -m bot_hub --config /data/repos/nexora-bot-hub/config/config.json

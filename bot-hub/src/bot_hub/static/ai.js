@@ -1,9 +1,10 @@
 'use strict';
 
 // Listener Admin v2.1.1 • Bot AI v1. All dynamic labels go through text nodes.
+const spendMoney = (value,currency) => (currency==='CNY'?'¥':'$')+value.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}); // also for agents.js
 const BotAI = (() => {
   const tabs = ['ai', 'costs', 'keys'];
-  const labels = {community:'Community', deals:'Deals', draft:'Soạn nháp', review:'Duyệt nhóm',
+  const labels = {community:'Community', deals:'Deals', draft:'Soạn nháp', plan:'Điều phối', review:'Duyệt nhóm',
     similarity:'Kiểm tra trùng', research:'Grand Opening', default:'Mặc định chung',
     error:'Áp dụng lỗi', applied:'Đã áp dụng', pending:'Chờ áp dụng', unassigned:'Chưa gán'};
   const filters = {scope:'Phạm vi', service:'Dịch vụ', dna:'DNA', task:'Tác vụ', provider:'Provider',
@@ -100,7 +101,7 @@ const BotAI = (() => {
     const host=$('ai-overview');
     host.hidden=true;
     host.replaceChildren();
-    if (!snapshot.ai_enabled && !snapshot.demo) return;
+    if (!snapshot.ai_costs && !snapshot.demo) return;
     try {
       const data=await apiJson('/api/ai/costs?day='+snapshot.day);
       if (overview!==snapshot || generation!==epoch) return;
@@ -108,11 +109,12 @@ const BotAI = (() => {
         if (tabs.includes(state.admin)) load();
         return;
       }
-      const label='AI · '+data.calls+' lượt · '+usd(data.cost_usd)+' ước tính · '+data.unknown+' chưa tính'+(data.stale?' · Dữ liệu cũ':'');
+      const label='AI · '+data.calls+' lượt · '+(data.local?usd(data.paid_usd)+' trả theo token':usd(data.cost_usd)+' ước tính')+' · '+data.unknown+' chưa tính'+(data.stale?' · Dữ liệu cũ':'');
       snapshot.report+='\n'+label+' · '+stamp(data.updated);
       if ($('report').open) $('report-text').value=snapshot.report;
       host.replaceChildren(el('a',{href:href({day:snapshot.day}),class:'btn'},label));
       host.hidden=false;
+      if (data.local) return; // limits are shown with the agent accounts
       const resources=await apiJson('/api/ai/resources');
       if (overview!==snapshot || generation!==epoch) return;
       if (checkScope(resources)) {
@@ -182,7 +184,7 @@ const BotAI = (() => {
       if (state.admin==='ai') await load();
     } catch(error) {
       if (error instanceof Unauthorized) return showLogin();
-      if (![400,409].includes(error.status)) clear();
+      if (![400,409,428].includes(error.status)) clear();
       showToast(error.message,'error');
       if (error.status===409 && state.admin==='ai') await load();
     } finally { saving=false; }
@@ -309,7 +311,12 @@ const BotAI = (() => {
       form.append(el('label',null,text(label),select));
     }
     form.append(btn('Xóa bộ lọc',()=>navigate({days:'7'})));
-    const dashboard=stats([['Ước tính API',usd(data.cost_usd),'Quy đổi gói · chưa có chứng từ'],
+    const used=name=>!data.month[name] ? 'Không đọc được sổ chi phí' : 'Tháng này '+spendMoney(data.month[name].used,data.month[name].currency)+' / trần '+spendMoney(data.month[name].cap,data.month[name].currency);
+    const dashboard=stats(data.local ? [
+      ['Tiền DeepSeek',usd(data.paid.deepseek),used('deepseek')+(data.balance?' · Còn '+data.balance:'')],
+      ['Gemini API',usd(data.paid.gemini),used('gemini')],
+      ['Gói đăng ký quy đổi',usd(data.plan_usd),'agy, Codex, Claude · không phải trả thêm'],
+      ['Lượt gọi',data.calls,'Token '+(data.tokens?.toLocaleString('vi-VN') ?? 'chưa có')+' · '+data.unknown+' lượt chưa tính được giá']] : [['Ước tính API',usd(data.cost_usd),'Quy đổi gói · chưa có chứng từ'],
       ['Lượt gọi',data.calls,'Gồm cả thử lại'],['Token',data.tokens?.toLocaleString('vi-VN') ?? 'Chưa có','Thiếu '+data.missing_tokens+' lượt'],
       ['Chưa tính',data.unknown,'Đủ giá và token '+(data.calls-data.unknown)+' / '+data.calls]]);
     const groups=(title,fn)=>{
@@ -325,23 +332,24 @@ const BotAI = (() => {
       return section(title,[...groups].map(([label,g])=>block(line(strong(label),text(g.count+' lượt'),strong(usd(g.cost))),
         g.cost!=null && el('progress',{max,value:g.cost,'aria-label':label}))));
     };
-    const rows=data.rows.map(row=>el('article',{class:'ai-call'},
+    const shown=data.rows.slice(0,200);
+    const rows=shown.map(row=>el('article',{class:'ai-call'},
       block(strong(row.dna || (row.scope==='shared'?'Dùng chung':labels[row.service])),text(labels[row.task]+' · '+stamp(row.ts)),
         el('a',{href:href({...query,run_id:row.run_id})},row.run_id)),
       block(strong(row.model || 'Chưa xác định'),text(row.provider+' · '+row.account),
         el('a',{href:href({},'ai')},'Hạn mức hiện tại')),
-      block(pill(names[row.result],row.result==='ok'?'good':'bad'),text(row.ms+' ms · v'+row.revision)),
-      block(strong(usd(row.cost_usd)),text('Vào / cache / ra · '+[row.input,row.cache,row.output].map(n=>n??'—').join(' / ')),
+      block(pill(names[row.result],row.result==='ok'?'good':'bad'),text(row.ms+' ms'+(data.local?'':' · v'+row.revision))),
+      block(strong(usd(row.cost_usd)),data.local && text(row.billing_mode==='api'?'Tiền thật':'Quy đổi gói'),text('Vào / cache / ra · '+[row.input,row.cache,row.output].map(n=>n??'—').join(' / ')),
         text('Giá · '+(row.price_version || 'Chưa đủ dữ liệu'))),logLink(row)));
     const host=$('admin-panel');
     host.replaceChildren(line(range,text((data.start?stamp(data.start):'Từ đầu')+' – '+stamp(data.end)+' · Giờ Việt Nam')),
-      dashboard,form,line(text('Cập nhật '+stamp(data.updated)+' · Chỉ tính sự kiện Deals và Community. Không cộng tổng Triage.'),
+      dashboard,form,line(text('Cập nhật '+stamp(data.updated)+(data.local?(data.since?' · Ghi từ '+stamp(data.since)+', các lượt trước đó không có số liệu.':' · Chưa ghi lượt nào.'):' · Chỉ tính sự kiện Deals và Community. Không cộng tổng Triage.')),
         el('a',{href:href({},'ai')},'AI & Provider')));
     if (data.stale) host.prepend(pill('Dữ liệu cũ · '+stamp(data.updated),'warn'));
     if (data.shared) host.append(el('a',{href:href({...query,dna:null,scope:'shared'})},data.shared+' lượt dùng chung ngoài tổng DNA'));
     if (rows.length) host.append(el('div',{class:'ai-charts'},groups('Xu hướng',r=>r.day),
       groups('Theo bot',r=>r.dna || (r.scope==='shared'?'Dùng chung':labels[r.service])),groups('Theo model',r=>r.model || 'Chưa xác định')));
-    host.append(section('Chi tiết từng lần gọi',rows.length?rows:block(text('Chưa có dữ liệu cho bộ lọc này.'))));
+    host.append(section(rows.length<data.rows.length?'Chi tiết 200 lần gọi mới nhất':'Chi tiết từng lần gọi',rows.length?rows:block(text('Chưa có dữ liệu cho bộ lọc này.'))));
   }
   async function load() {
     const tab=state.admin, request=++serial, host=$('admin-panel');
@@ -362,7 +370,7 @@ const BotAI = (() => {
       if (request!==serial || tab!==state.admin) return;
       if (error instanceof Unauthorized) return showLogin();
       if (error.status!==400) clear();
-      host.replaceChildren(section('Nguồn Listener',block(error.message,btn('Thử lại',load))));
+      host.replaceChildren(section(overview.ai_enabled||overview.listenerHost?'Nguồn Listener':'Chi phí',block(error.message,btn('Thử lại',load))));
     }
   }
   return {tabs,load,summary,clear,navigate,focusRun,runLink,managedLink};

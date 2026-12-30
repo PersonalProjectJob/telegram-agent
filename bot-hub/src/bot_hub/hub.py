@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from . import activity, status
 from .config import BotEntry, Config
+from .local_costs import folders
 from .systemd import Systemd
 from .timeutil import VN, iso, local_text
 
@@ -282,6 +283,7 @@ class Hub:
             "bots": bots,
         }
         result["ai_enabled"] = bool(self.config.demo or self.config.ai)
+        result["ai_costs"] = result["ai_enabled"] or bool(folders(self.config))
         result["report"] = report(result)
         if self.config.demo:
             result["demo"] = True

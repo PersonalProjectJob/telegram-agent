@@ -11,7 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import crawl, daily, export, offers, telegram
-from .agent import Agent, AgentUnavailable
+from .agent import Agent, AgentUnavailable, recorder
 from .browser import Browser
 from .crawl import SOURCES, in_market
 from .markets import MARKETS, today
@@ -189,7 +189,8 @@ def do_notify(args):
 
 def do_try(args):
     """Bot Hub's trial: the choice on stdin, a harmless question, the same path as a real call."""
-    agent = Agent([json.load(sys.stdin)], timeout=90, total=90, log=_log)
+    agent = Agent([json.load(sys.stdin)], timeout=90, total=90, log=_log,
+                  usage=recorder(args.data, f'trial-{time.time_ns()}'))
     try:
         agent.ask('Reply with exactly this JSON object and nothing else: {"items": ["ok"]}',
                   {'type': 'object', 'properties': {'items': {'type': 'array', 'items': {'type': 'string'}}},

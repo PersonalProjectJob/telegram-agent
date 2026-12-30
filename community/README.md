@@ -21,7 +21,7 @@ Repository chỉ chứa **source code** và mẫu `roster.example.json` (email p
 ## Lệnh CLI
 
 ```sh
-export PYTHONPATH=src
+export PYTHONPATH=src:../common/src
 
 # Đồng bộ báo cáo hoạt động (streaming events.jsonl) sang Bot Hub
 python3 -m nexora_community sync-activity --activity /data/repos/nexora-bot-hub/data/bot-activity --days 30
@@ -60,7 +60,7 @@ Cách dự phòng khi không mở được Bot Hub. `ACCOUNT` là phần trướ
 
 ```bash
 cd /data/repos/nexora-bot-hub/community
-export PYTHONPATH="$PWD/src" NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
+export PYTHONPATH="$PWD/src:$PWD/../common/src" NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
 PY=$NEXORA_COMMUNITY_PROD_DIR/venv/bin/python
 read -rsp 'Mật khẩu: ' PW; echo
 printf '%s' "$PW" | "$PY" -c 'import json,sys; print(json.dumps({"password": sys.stdin.read()}))' \

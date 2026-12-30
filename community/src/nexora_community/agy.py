@@ -107,6 +107,7 @@ def guard(seconds: int) -> str | None:
 # One CLI process handles one run, including its parallel workers and retries.
 RUN_ID = None
 TELEMETRY = None
+USAGE = None  # what each call used, for the cost page of Bot Hub when no Listener keeps it
 OBSERVED = set()  # models that answered in this run, and their vendors
 USED = set()
 
@@ -119,12 +120,24 @@ def begin_run(run_id):
     if os.environ.get("LISTENER_AI_CONFIG"):
         from agentfleet_common.listener_ai import configured
         TELEMETRY = configured("community", run_id)
+    record_usage(run_id)
+
+
+def record_usage(run_id):
+    global USAGE
+    USAGE = None
+    if not TELEMETRY:
+        try:
+            from agentfleet_common.usage import Local
+        except ImportError:  # common/src is not on PYTHONPATH: the bot works, its cost stays unknown
+            return
+        USAGE = Local("community", run_id, paths.prod_dir() / "ai-usage")
 
 
 def chosen(task: str) -> list[dict]:
     if TELEMETRY:
-        return [TELEMETRY.tasks[task][0]]
-    return CHOICES.get(task) or [{"vendor": "agy", "model": MODEL, "effort": ""}]
+        return [TELEMETRY.tasks["draft" if task == "plan" else task][0]]
+    return CHOICES.get(task) or task == "plan" and CHOICES.get("draft") or [{"vendor": "agy", "model": MODEL, "effort": ""}]
 
 
 def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
@@ -138,7 +151,8 @@ def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
             raise RuntimeError("guard_stop")
         if failure and deadline - time.monotonic() < 20:
             break
-        attempt = TELEMETRY.attempt(task, choice, dna) if TELEMETRY else None
+        recorder = TELEMETRY or USAGE
+        attempt = recorder.attempt("draft" if TELEMETRY and task == "plan" else task, choice, dna) if recorder else None
         outcome = "error"
         try:
             response = _invoke(prompt, stop, choice, attempt, deadline)
@@ -166,8 +180,12 @@ def _command(choice: dict, prompt: str) -> tuple[list[str], str]:
             CLI, "-p", prompt, "--model", model, *(["--effort", effort] if effort else []), "--mode", "plan", "--sandbox",
             "--no-server", "--disable-slash-commands", "--output-format", "stream-json", "--print-timeout", "70s",
         ], ""
-    if vendor == "deepseek":
-        return [sys.executable, str(Path(__file__).with_name("deepseek.py")), model], prompt
+    if vendor in ("deepseek", "gemini"):
+        try:
+            from agentfleet_common import paid
+        except ImportError:
+            raise RuntimeError("not_installed") from None
+        return [sys.executable, paid.__file__, vendor, model, effort or ""], prompt
     # The CLIs of Bot Hub lie next to agy.
     program = shutil.which(vendor, path=str(Path(CLI).parent)) or shutil.which(vendor)
     if not program:
@@ -180,7 +198,7 @@ def _command(choice: dict, prompt: str) -> tuple[list[str], str]:
     return [
         program, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
         "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "apps", "-c", 'web_search="disabled"',
-        "--color", "never", "--output-last-message", "answer.txt", "--model", model,
+        "--color", "never", "--json", "--output-last-message", "answer.txt", "--model", model,
         *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []), "-",
     ], prompt
 
@@ -193,6 +211,7 @@ def _environment() -> dict:
 
 def _failure(hint: str) -> RuntimeError:
     for code, pattern in (
+        ("cap", r"^cap\b"),  # the monthly cost cap of Bot Hub, from paid.py
         ("quota", r"429|quota|rate.limit|usage.limit|resource.exhausted"),
         ("auth", r"\bauth\b|authenticat|unauthorized|401|(?:required|please).*(?:sign|log).?in|not logged in"),
         ("timeout", r"time.?out|timed.out|deadline"),
@@ -206,6 +225,19 @@ def _parsed(response: str):
     fence = chr(96) * 3
     response = re.sub(r"\A" + fence + r"(?:json)?\s*|\s*" + fence + r"\Z", "", response.strip(), flags=re.I)
     return json.loads(response)
+
+
+def _turns(stdout: str) -> list[dict]:
+    """The events of `codex exec --json` that carry token counts."""
+    found = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn.completed":
+            found.append(event)
+    return found
 
 
 def _invoke(prompt, stop, choice, attempt, deadline):
@@ -253,6 +285,9 @@ def _invoke(prompt, stop, choice, attempt, deadline):
                 pass
             reply = reply if isinstance(reply, dict) else {}
             answer = reply.get("result" if vendor == "claude" else "response") or ""
+        if attempt:
+            for envelope in _turns(stdout) if vendor == "codex" else [reply]:
+                attempt.observe(envelope)
         if proc.returncode or reply.get("is_error") or not isinstance(answer, str) or not answer.strip():
             raise _failure(f"{stderr} {answer if reply.get('is_error') else ''} {stdout if vendor == 'codex' else ''}")
         OBSERVED.add(choice["model"])
@@ -417,6 +452,7 @@ def try_model() -> int:
         print(json.dumps({"ok": False, "reason": "cli_failure"}))
         return 1
     CHOICES = {"draft": [choice]}
+    record_usage(f"trial-{time.time_ns()}")
     try:
         answer = call('Reply with exactly this JSON object and nothing else: {"ok": true}', threading.Event())
         reason = "" if answer == {"ok": True} else "bad_answer"
@@ -485,7 +521,7 @@ def main(argv: list[str] | None = None) -> int:
             row = dict(dna=account["dna"], display_name=account["display_name"], account_type=account["type"], draft=draft, error=error)
             rows.append(row)
             event("draft" if draft else "error", **row)
-        if reason or any(error in {"auth", "quota", "unexpected_tool_activity"} for _, _, error in results):
+        if reason or any(error in {"auth", "quota", "cap", "unexpected_tool_activity"} for _, _, error in results):
             reason = reason or "AGY blocked"
             break
     attempts = 0
@@ -500,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
                 row = errors[account["dna"]]
                 row.update(draft=draft, error=error)
                 event("retry_draft" if draft else "retry_error", **row)
-            if any(error in {"auth", "quota", "unexpected_tool_activity"} for _, _, error in results):
+            if any(error in {"auth", "quota", "cap", "unexpected_tool_activity"} for _, _, error in results):
                 reason = reason or "AGY blocked"
     candidates = [r for r in rows if r["draft"] and r["draft"]["action"] in {"reply", "ask"}]
     moderation = {}
