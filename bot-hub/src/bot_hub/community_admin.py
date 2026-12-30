@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from agentfleet_common import decision
+from agentfleet_common import decision, topics
 
 from .timeutil import iso
 
@@ -504,6 +504,32 @@ class CommunityAdmin:
             raise ValueError("Dữ liệu điều phối không hợp lệ.")
         decision.save(self.runtime_config_path.parent, payload["text"], payload["enabled"])
         return self.get_decision()
+
+    def get_topics(self) -> dict:
+        folder = self.runtime_config_path.parent
+        return dict(topics.view(folder), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
+                    limits=dict(title=topics.TITLE, brief=topics.BRIEF, note=topics.NOTE, post_title=topics.POST_TITLE, post_text=topics.POST_TEXT))
+
+    def _dnas(self) -> list[str]:
+        return [account["dna"] for account in self.activity_accounts()]
+
+    def change_topics(self, method: str, part: str, key: int | None, payload: object) -> str:
+        """Saves one change and returns what was done, for the audit log."""
+        folder = self.runtime_config_path.parent
+        if part == "topic-settings" and method == "PUT" and key is None:
+            topics.save_settings(folder, payload)
+            return (f"{'Duyệt từng bài' if payload['review'] else 'Chỉ duyệt chủ đề'}, tối đa {payload['daily']} bài mỗi ngày, cách nhau {payload['gap']} giờ")
+        if part == "topics" and (method == "POST") == (key is None) and method in ("POST", "PUT"):
+            # A topic keeps a persona that was removed later; the owner can still save it.
+            old = next((row["dnas"] for row in topics.view(folder)["topics"] if row["id"] == key), []) if key else []
+            topics.save_topic(folder, payload, {*self._dnas(), *old}, key)
+            return f"{'Thêm' if key is None else 'Sửa'} chủ đề ({payload['state']}): {payload['title']}"[:200]
+        if part == "topics" and method == "DELETE" and key is not None:
+            topics.delete_topic(folder, key)
+            return "Xóa chủ đề"
+        if part == "topic-posts" and method == "PUT" and key is not None:
+            return "Duyệt bài" if topics.decide(folder, key, payload) == "approved" else "Từ chối bài"
+        raise KeyError("Không tìm thấy.")
 
     def reset_runtime_config(self) -> dict:
         if self.runtime_config_path.is_file():

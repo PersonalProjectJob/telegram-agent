@@ -1,0 +1,215 @@
+'use strict';
+
+/* The owner's topics for new Community posts, the approval switch and the posts waiting for a decision. */
+const TopicsTab = (() => {
+  const KIND = { post: 'Bài viết', video: 'Video' };
+  const STATE = { draft: ['Nháp', ''], approved: ['Đã duyệt', 'ok'], paused: ['Tạm dừng', 'warn'] };
+  const POST = {
+    waiting: ['Chờ duyệt', 'action'], approved: ['Đã duyệt, chờ tới lượt', 'ok'], sending: ['Đang gửi', ''], published: ['Đã đăng', 'ok'],
+    uncertain: ['Cần kiểm tra trên Nexora', 'warn'], rejected: ['Đã từ chối', ''], failed: ['Không gửi được', 'error'],
+  };
+  let data = null;
+  let kind = '';
+
+  const badge = ([label, tone]) => el('span', { class: `badge ${tone}`.trim() }, label);
+  const button = (label, onClick, tone = '') => {
+    const node = el('button', { type: 'button', class: `btn sm ${tone}`.trim() }, label);
+    node.addEventListener('click', onClick);
+    return node;
+  };
+  const day = (value) => value.split('-').reverse().join('/');
+  const field = (id, label, input, hint) => {
+    input.id = id;
+    return el('div', { class: 'field' }, el('label', { for: id }, label), input, hint ? el('span', { class: 'hint' }, hint) : null);
+  };
+
+  async function send(path, method, body, done) {
+    const fresh = await apiJson(`/api/community/${path}`, { method, body: JSON.stringify(body) });
+    showToast(done);
+    if (state.tab === 'topics') { data = fresh; render(); }
+  }
+  const attempt = async (...args) => {
+    try { await send(...args); } catch (error) {
+      if (error instanceof Unauthorized) return showLogin();
+      showToast(error.message || 'Chưa lưu được.', 'error');
+    }
+  };
+
+  /* A dialog whose text survives a failed save. `actions`: label, tone, and what to send for the form. */
+  function dialogOf(title, fields, actions) {
+    const problem = el('p', { class: 'error-text', role: 'alert' });
+    const close = button('Hủy', () => dialog.close());
+    const buttons = actions.map(([label, tone, run]) => {
+      const node = el('button', { type: 'button', class: `btn ${tone}`.trim() }, label);
+      node.addEventListener('click', async () => {
+        problem.textContent = '';
+        buttons.forEach((item) => { item.disabled = true; });
+        try { await run(); dialog.close(); } catch (error) {
+          if (error instanceof Unauthorized) { dialog.close(); showLogin(); return; }
+          problem.textContent = error.message || 'Chưa lưu được.';
+        } finally { buttons.forEach((item) => { item.disabled = false; }); }
+      });
+      return node;
+    });
+    close.className = 'btn';
+    const heading = el('h2', { id: 'topic-dialog-title' }, title);
+    const dialog = el('dialog', { 'aria-labelledby': 'topic-dialog-title' },
+      el('div', { class: 'modal-form' }, heading, ...fields, problem, el('div', { class: 'dialog-actions' }, close, ...buttons)));
+    dialog.addEventListener('close', () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+    dialog.querySelector('input, textarea, select')?.focus();
+  }
+
+  function editTopic(topic) {
+    const title = el('input', { type: 'text', maxlength: String(data.limits.title) });
+    title.value = topic?.title || '';
+    const type = el('select', null, Object.entries(KIND).map(([value, label]) => el('option', { value }, label)));
+    type.value = topic?.kind || kind || 'post';
+    const brief = el('textarea', { rows: '6', maxlength: String(data.limits.brief), placeholder: '- Ý bắt buộc có\n- Điều không được nói\n- Nguồn hoặc link tham khảo' });
+    brief.value = topic?.brief || '';
+    const quota = el('input', { type: 'number', min: '1', max: '50' });
+    quota.value = String(topic?.quota || 1);
+    const until = el('input', { type: 'date' });
+    until.value = topic?.until || '';
+    const boxes = [...new Set([...data.dnas, ...(topic?.dnas || [])])].map((name) => {
+      const box = el('input', { type: 'checkbox', value: name });
+      box.checked = Boolean(topic?.dnas.includes(name));
+      return el('label', { class: 'check-item' }, box, name);
+    });
+    const values = (status) => ({
+      kind: type.value, title: title.value, brief: brief.value, quota: Number(quota.value), until: until.value, state: status,
+      dnas: boxes.map((label) => label.firstChild).filter((box) => box.checked).map((box) => box.value),
+    });
+    const save = (status, done) => () => send(topic ? `topics/${topic.id}` : 'topics', topic ? 'PUT' : 'POST', values(status), done);
+    const actions = topic?.state === 'approved'
+      ? [['Lưu', 'primary', save('approved', 'Đã lưu chủ đề.')]]
+      : [['Lưu', '', save(topic?.state || 'draft', 'Đã lưu chủ đề.')], ['Lưu và duyệt', 'primary', save('approved', 'Đã duyệt chủ đề.')]];
+    dialogOf(topic ? 'Sửa chủ đề' : 'Thêm chủ đề', [
+      field('tp-title', 'Chủ đề *', title),
+      field('tp-kind', 'Loại', type, 'Chủ đề Video mới chỉ được lưu sẵn, chưa có bot đăng video.'),
+      field('tp-brief', 'Yêu cầu (Markdown)', brief, 'Bot phải theo các yêu cầu này khi viết.'),
+      el('div', { class: 'form-grid' }, field('tp-quota', 'Số bài', quota), field('tp-until', 'Hạn đăng', until, 'Để trống nếu không giới hạn.')),
+      el('div', { class: 'field', role: 'group', 'aria-label': 'DNA được đăng' }, el('b', null, 'DNA được đăng'),
+        el('span', { class: 'hint' }, 'Không chọn ai thì Agent tự chọn.'), el('div', { class: 'check-grid' }, boxes)),
+    ], actions);
+  }
+
+  function reviewPost(post) {
+    const title = el('input', { type: 'text', maxlength: String(data.limits.post_title) });
+    title.value = post.title;
+    const text = el('textarea', { rows: '10', maxlength: String(data.limits.post_text) });
+    text.value = post.text;
+    dialogOf('Sửa và duyệt bài', [field('tp-post-title', 'Tiêu đề', title), field('tp-post-text', 'Nội dung', text)],
+      [['Duyệt bài này', 'primary', () => send(`topic-posts/${post.id}`, 'PUT', { action: 'approve', title: title.value, text: text.value, note: '' }, 'Đã duyệt bài.')]]);
+  }
+
+  function rejectPost(post) {
+    const note = el('textarea', { rows: '3', maxlength: String(data.limits.note) });
+    dialogOf('Từ chối bài', [el('p', null, post.title), field('tp-note', 'Lý do', note, 'Bot đọc lý do này khi viết bài khác cho cùng chủ đề.')],
+      [['Từ chối', 'danger', () => send(`topic-posts/${post.id}`, 'PUT', { action: 'reject', title: '', text: '', note: note.value }, 'Đã từ chối bài.')]]);
+  }
+
+  function postCard(post) {
+    const open = ['waiting', 'approved'].includes(post.state);
+    const approve = { action: 'approve', title: post.title, text: post.text, note: '' };
+    return el('article', { class: 'persona-card', 'data-post': String(post.id) },
+      el('div', { class: 'persona-top' },
+        el('div', null,
+          el('div', { class: 'persona-title' }, el('strong', null, post.title), badge(POST[post.state])),
+          el('div', { class: 'persona-meta' }, el('span', null, post.dna), el('span', null, `Chủ đề: ${post.topic_title}`),
+            el('span', null, when(new Date((post.sent || post.created) * 1000).toISOString())))),
+        open || post.state === 'failed' ? el('div', { class: 'persona-actions' },
+          post.state === 'approved' ? null : button(post.state === 'failed' ? 'Thử lại' : 'Duyệt', () => attempt(`topic-posts/${post.id}`, 'PUT', approve, 'Đã duyệt bài.'), 'primary'),
+          button('Sửa', () => reviewPost(post)),
+          open ? button('Từ chối', () => rejectPost(post), 'danger') : null) : null),
+      el('p', { class: 'topic-text', dir: 'auto' }, post.text),
+      post.note ? el('p', { class: 'muted' }, `Lý do: ${post.note}`) : null);
+  }
+
+  function topicCard(topic) {
+    const set = (status, done) => () => attempt(`topics/${topic.id}`, 'PUT',
+      { kind: topic.kind, title: topic.title, brief: topic.brief, dnas: topic.dnas, quota: topic.quota, until: topic.until, state: status }, done);
+    return el('article', { class: 'persona-card', 'data-topic': String(topic.id) },
+      el('div', { class: 'persona-top' },
+        el('div', null,
+          el('div', { class: 'persona-title' }, el('strong', null, topic.title), el('span', { class: 'badge' }, KIND[topic.kind]), badge(STATE[topic.state]),
+            topic.full ? badge(['Đã đăng đủ', 'ok']) : topic.expired ? badge(['Hết hạn', 'warn']) : null),
+          el('div', { class: 'persona-meta' },
+            el('span', null, `Đã đăng ${topic.published}/${topic.quota}`),
+            topic.waiting ? el('span', null, `${topic.waiting} bài chờ duyệt`) : null,
+            el('span', null, topic.dnas.length ? `DNA: ${topic.dnas.join(', ')}` : 'DNA: Agent tự chọn'),
+            el('span', null, topic.until ? `Đến ${day(topic.until)}` : 'Không giới hạn thời gian'))),
+        el('div', { class: 'persona-actions' },
+          topic.state === 'approved' ? button('Tạm dừng', set('paused', 'Đã tạm dừng chủ đề.')) : button('Duyệt', set('approved', 'Đã duyệt chủ đề.'), 'primary'),
+          button('Sửa', () => editTopic(topic)),
+          button('Xóa', () => askConfirm('Xóa chủ đề', `Xóa "${topic.title}"? Các bài đang chờ của chủ đề này sẽ bị hủy. Bài đã đăng vẫn còn trên Nexora.`, 'Xóa', true,
+            () => attempt(`topics/${topic.id}`, 'DELETE', {}, 'Đã xóa chủ đề.')), 'danger'))),
+      topic.brief ? el('p', { class: 'topic-text', dir: 'auto' }, topic.brief) : null);
+  }
+
+  function settingsForm() {
+    const review = el('input', { type: 'checkbox', role: 'switch', id: 'tp-review' });
+    review.checked = data.settings.review;
+    const daily = el('input', { type: 'number', min: '1', max: '24', required: 'true' });
+    daily.value = String(data.settings.daily);
+    const gap = el('input', { type: 'number', min: '0', max: '72', required: 'true' });
+    gap.value = String(data.settings.gap);
+    const body = () => ({ review: review.checked, daily: Number(daily.value), gap: Number(gap.value) });
+    // The switch works at once with the limits as saved; the numbers have their own button.
+    review.addEventListener('change', async () => {
+      await attempt('topic-settings', 'PUT', { ...data.settings, review: review.checked },
+        review.checked ? 'Từ giờ mỗi bài chờ bạn duyệt.' : 'Từ giờ bài theo chủ đề đã duyệt được đăng luôn.');
+      review.checked = data.settings.review;
+    });
+    const form = el('form', { class: 'modal-form' },
+      el('label', { class: 'switch' }, review, 'Duyệt từng bài trước khi đăng'),
+      el('p', { class: 'muted' }, data.settings.review
+        ? 'Đang bật: bot viết xong thì chờ bạn duyệt. Bài đã duyệt được đăng ở lượt kế tiếp còn trong giới hạn.'
+        : 'Đang tắt: bài theo chủ đề đã duyệt được đăng luôn sau khi qua kiểm tra nội dung và trùng ý. Bài đang chờ duyệt vẫn chờ.'),
+      el('div', { class: 'topic-settings' }, field('tp-daily', 'Tối đa mỗi ngày', daily), field('tp-gap', 'Cách nhau (giờ)', gap),
+        el('button', { type: 'submit', class: 'btn' }, 'Lưu giới hạn')),
+      data.wait ? el('p', { class: 'muted' }, `Lúc này chưa đăng bài mới: ${data.wait}.`) : null,
+      data.deciding ? null : el('p', { class: 'error-text' }, 'Agent điều phối đang tắt nên bot không viết bài mới. Bật ở tab Cài đặt hoạt động.'));
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      attempt('topic-settings', 'PUT', { ...body(), review: data.settings.review }, 'Đã lưu giới hạn đăng bài.');
+    });
+    return form;
+  }
+
+  function render() {
+    const open = data.posts.filter((post) => ['waiting', 'approved', 'sending'].includes(post.state));
+    const past = data.posts.filter((post) => !open.includes(post));
+    const shown = data.topics.filter((topic) => !kind || topic.kind === kind);
+    const filter = el('select', { 'aria-label': 'Lọc theo loại' }, [['', 'Mọi loại'], ...Object.entries(KIND)].map(([value, label]) => el('option', { value }, label)));
+    filter.value = kind;
+    filter.addEventListener('change', () => { kind = filter.value; render(); });
+    const waiting = open.filter((post) => post.state === 'waiting').length;
+    $('tab-panel').replaceChildren(
+      panel('Cách duyệt và nhịp đăng', 'tp-settings', settingsForm()),
+      panel(`Bài chờ duyệt (${waiting})`, 'tp-posts', open.length ? el('div', { class: 'persona-list' }, open.map(postCard)) : el('p', { class: 'muted' }, 'Chưa có bài nào đang chờ.')),
+      el('section', { class: 'card panel' },
+        el('div', { class: 'panel-head' }, el('h3', null, `Chủ đề (${shown.length})`),
+          el('div', { class: 'toolbar' }, filter, button('+ Thêm chủ đề', () => editTopic(null), 'primary'))),
+        el('div', { class: 'c' }, shown.length ? el('div', { class: 'persona-list' }, shown.map(topicCard))
+          : el('p', { class: 'muted' }, 'Chưa có chủ đề. Bot chỉ đăng bài mới khi có chủ đề đã duyệt.'))),
+      past.length ? panel('Bài gần đây', 'tp-past', el('div', { class: 'persona-list' }, past.map(postCard))) : '');
+  }
+
+  async function load() {
+    const host = $('tab-panel');
+    host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải chủ đề…'));
+    try {
+      const fresh = await apiJson('/api/community/topics');
+      if (state.tab !== 'topics' || !fresh) return;
+      data = fresh;
+      render();
+    } catch (error) {
+      if (error instanceof Unauthorized) return showLogin();
+      host.replaceChildren(el('p', { class: 'error-text' }, error.message || 'Không tải được chủ đề.'));
+    }
+  }
+
+  return { load };
+})();

@@ -341,6 +341,17 @@ th { color: var(--fg-muted); font-weight: 600; }
 .check-item { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding: var(--sp-1) var(--sp-2);
               border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); cursor: pointer; }
 
+.topic-settings { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-3); }
+.topic-settings .field { width: 150px; }
+.switch { display: flex; align-items: center; gap: var(--sp-3); min-height: 44px; cursor: pointer; font-weight: 600; }
+.switch input { appearance: none; flex: none; position: relative; width: 46px; height: 26px; min-height: 0; margin: 0; padding: 0; border: 1px solid var(--fg-muted);
+                border-radius: 999px; background: var(--muted); cursor: pointer; transition: background .15s; }
+.switch input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--fg-muted); transition: transform .15s; }
+.switch input:checked { background: var(--link); border-color: var(--link); }
+.switch input:checked::after { background: white; transform: translateX(20px); }
+.switch input:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .switch input, .switch input::after { transition: none; } }
+.topic-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t-sm); max-width: 76ch; }
 .persona-list { display: grid; gap: var(--sp-2); }
 .persona-card { padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); display: grid; gap: var(--sp-2); }
 .persona-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: var(--sp-2); }
@@ -429,6 +440,7 @@ dialog textarea { width: 100%; font-size: var(--t-sm); }
 }
 #report-text { max-height: 60dvh; font: 400 var(--t-sm)/1.6 var(--font-mono); resize: vertical; }
 .modal-form { display: grid; gap: var(--sp-3); }
+.modal-form .form-grid { align-items: start; }
 .modal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
 
