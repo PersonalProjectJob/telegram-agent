@@ -565,6 +565,8 @@ class CommunityAdmin:
         done = self._change_topics(method, part, key, payload)
         folder = self.runtime_config_path.parent
         short = part in ("topics", "trends", "trend-settings") and trends.fill(folder) > 0
+        if part == "topic-posts" and payload == {"action": "redraw"}:
+            return done, ["images"]
         if part != "topics":
             return done, []
         if method == "DELETE":
@@ -596,6 +598,8 @@ class CommunityAdmin:
                 except (OSError, ReelStoreError):
                     pass
             return "Xóa chủ đề"
+        if part == "topic-posts" and method == "PUT" and key is not None and isinstance(payload, dict) and payload.get("action") in ("redraw", "drop"):
+            return topics.change_images(folder, key, payload)
         if part == "topic-posts" and method == "PUT" and key is not None:
             return "Duyệt bài" if topics.decide(folder, key, payload) == "approved" else "Từ chối bài"
         if part == "trend-settings" and method == "PUT" and key is None:

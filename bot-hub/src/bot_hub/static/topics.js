@@ -11,7 +11,7 @@ const TopicsTab = (() => {
   const SOURCE = { google: 'Google Trends', x: 'X.com', instagram: 'Instagram', tiktok: 'TikTok', web: 'Web' };
   const PROBLEM = {
     cap: 'đã chạm trần chi phí tháng', quota: 'hết hạn mức', auth: 'khóa API bị từ chối', timeout: 'quá thời gian chờ', busy: 'hãng đang quá tải',
-    no_model: 'chưa có model tìm được web, hãy chọn ở AI & Provider → Tìm xu hướng và nguồn', no_source: 'không có nguồn đáng tin', bad_answer: 'model trả lời sai định dạng', cli_failure: 'hãng từ chối yêu cầu',
+    no_model: 'chưa có model tìm được web, hãy chọn ở AI & Provider → Tìm xu hướng và nguồn', no_source: 'không có nguồn đáng tin', bad_answer: 'model trả lời sai định dạng', cli_failure: 'hãng từ chối yêu cầu', no_image: 'model không trả về hình',
   };
   let data = null;
   let timer;
@@ -125,6 +125,7 @@ const TopicsTab = (() => {
   function postCard(post) {
     const open = ['waiting', 'approved'].includes(post.state);
     const facts = data.topics.find((topic) => topic.id === post.topic)?.facts || [];
+    const change = (body, done) => () => attempt(`topic-posts/${post.id}`, 'PUT', body, done);
     const approve = { action: 'approve', title: post.title, text: post.text, note: '' };
     return el('article', { class: 'persona-card', 'data-post': String(post.id) },
       el('div', { class: 'persona-top' },
@@ -133,10 +134,20 @@ const TopicsTab = (() => {
           el('div', { class: 'persona-meta' }, el('span', null, post.dna), el('span', null, `Chủ đề: ${post.topic_title}`),
             el('span', null, when(new Date((post.sent || post.created) * 1000).toISOString())))),
         open || post.state === 'failed' ? el('div', { class: 'persona-actions' },
-          post.state === 'approved' ? null : button(post.state === 'failed' ? 'Thử lại' : 'Duyệt', () => attempt(`topic-posts/${post.id}`, 'PUT', approve, 'Đã duyệt bài.'), 'primary'),
+          post.state === 'approved' || !post.images.length ? null : button(post.state === 'failed' ? 'Thử lại' : 'Duyệt', () => attempt(`topic-posts/${post.id}`, 'PUT', approve, 'Đã duyệt bài.'), 'primary'),
           button('Sửa', () => reviewPost(post)),
           open ? button('Từ chối', () => rejectPost(post), 'danger') : null) : null),
       el('p', { class: 'topic-text', dir: 'auto' }, post.text),
+      post.images.length ? el('div', { class: 'post-images' }, post.images.map((image) => {
+        const src = `/api/community/post-images/${post.id}/${image.file}`;
+        return el('figure', null, el('a', { href: src, target: '_blank', rel: 'noopener' }, el('img', { src, alt: image.caption, loading: 'lazy' })),
+          el('figcaption', { dir: 'auto' }, image.caption),
+          open && post.images.length > 1 ? button('Bỏ hình', change({ action: 'drop', file: image.file }, 'Đã bỏ hình.')) : null);
+      })) : null,
+      open && post.state !== 'sending' ? el('div', { class: 'toolbar' },
+        drawing(post) ? el('span', { class: 'muted' }, 'Đang tạo hình minh họa… Duyệt được khi có ít nhất 1 hình.')
+          : post.images.length ? null : el('span', { class: 'error-text' }, `Chưa tạo được hình: ${PROBLEM[post.draw_trouble] || 'lỗi không rõ'}.`),
+        drawing(post) ? null : button('Tạo lại hình', change({ action: 'redraw' }, 'Đang tạo hình mới, thường mất dưới 1 phút.'))) : null,
       open && facts.length ? factList(facts) : null,
       post.note ? el('p', { class: 'muted' }, `Lý do: ${post.note}`) : null);
   }
@@ -161,6 +172,9 @@ const TopicsTab = (() => {
   /* The owner's topics (post or video) that still wait for the first search. */
   const seeking = (topic) => ['post', 'video'].includes(topic.kind) && topic.state === 'approved' && !topic.trend && !topic.full && !topic.expired
     && !topic.facts.length && !topic.trouble;
+  /* A post whose pictures are still to come; after three failures the owner decides. */
+  const drawing = (post) => ['waiting', 'approved'].includes(post.state) && !post.images.length && post.draws < 3;
+  const awaited = (from) => from.topics.filter(seeking).length + from.posts.filter(drawing).length;
   const factList = (facts) => el('details', { class: 'facts' },
     el('summary', null, `${facts.length} dữ kiện từ ${new Set(facts.map((fact) => new URL(fact.url).hostname)).size} nguồn`),
     el('ul', null, facts.map((fact) => el('li', { dir: 'auto' }, fact.text, ' ', link(fact.url), fact.checked ? null : ' (link do AI đưa ra, chưa kiểm chứng)'))));
@@ -309,7 +323,7 @@ const TopicsTab = (() => {
       try {
         const fresh = await apiJson('/api/community/topics');
         if (state.tab !== 'topics' || !fresh) return;
-        if (since === null ? fresh.topics.filter(seeking).length < data.topics.filter(seeking).length : fresh.trending.settings.finished > since) {
+        if (since === null ? awaited(fresh) < awaited(data) : fresh.trending.settings.finished > since) {
           data = fresh;
           render();
           return;
@@ -372,7 +386,7 @@ const TopicsTab = (() => {
     filter.value = kind;
     filter.addEventListener('change', () => { kind = filter.value; render(); });
     const waiting = open.filter((post) => post.state === 'waiting').length;
-    if (!running && data.topics.some(seeking)) follow(null);
+    if (!running && awaited(data)) follow(null);
     $('tab-panel').replaceChildren(
       panel('Cách duyệt và nhịp đăng', 'tp-settings', settingsForm()),
       panel(`Bài chờ duyệt (${waiting})`, 'tp-posts', open.length ? el('div', { class: 'persona-list' }, open.map(postCard)) : el('p', { class: 'muted' }, 'Chưa có bài nào đang chờ.')),

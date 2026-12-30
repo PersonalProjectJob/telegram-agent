@@ -19,12 +19,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from agentfleet_common import paid, spend
+from agentfleet_common import spend
 from agentfleet_common.reels_store import MAX_VIDEO_BYTES
 
-HOST = paid.HOSTS["gemini"]
+from . import media
+
+HOST = media.HOST
 MODEL = "gemini-omni-1.2-flash"
-MAKING = 300  # seconds Google may take for one video
 FILE_RE = re.compile(r"/v1beta/files/([A-Za-z0-9_-]{1,80}):download")
 
 # Minimal valid ISO BMFF ftyp header + free box for stub mode when ffmpeg is absent.
@@ -86,13 +87,6 @@ class OmniVideoProvider(VideoProvider):
         self.poll_sec = poll_sec
 
     @staticmethod
-    def _key() -> str:
-        try:
-            return json.loads((paid.KEYS / "gemini.json").read_text("ascii"))["key"]
-        except (OSError, ValueError, KeyError, TypeError):
-            raise VideoProviderError("auth", "Chưa kết nối Gemini API Key ở AI & Provider.") from None
-
-    @staticmethod
     def _get(path: str, key: str, limit: int) -> bytes:
         connection = http.client.HTTPSConnection(HOST, timeout=90)
         try:
@@ -120,52 +114,28 @@ class OmniVideoProvider(VideoProvider):
                 raise VideoProviderError("provider_error", "Google không xử lý xong tệp video.")
             time.sleep(self.poll_sec)
 
-    def _ask(self, body: bytes, seconds: int, key: str) -> tuple[dict, float | None]:
-        """The finished interaction and what it cost. The cost is on the ledger whatever happens to the video later."""
-        connection = http.client.HTTPSConnection(HOST, timeout=MAKING)
-        try:
-            connection.connect()  # before anything is set aside: a network that is down costs nothing
-            call = spend.reserve_video(MODEL, len(body), seconds)
-            connection.request("POST", "/v1beta/interactions", body,
-                               {"x-goog-api-key": key, "Content-Type": "application/json"})
-            response = connection.getresponse()
-            raw = response.read(2 * MAX_VIDEO_BYTES)
-        finally:
-            connection.close()
-        if response.status != 200:
-            if response.status != 504:  # after a time-out nobody knows what was charged
-                spend.settle_video(call, 0)
-            raise VideoProviderError(code := paid.failure(response.status, raw), f"{PROBLEMS[code]} (HTTP {response.status})")
-        data = json.loads(raw)
-        usage = data.get("usage") or {}
-        by_kind = {row["modality"].lower(): row["tokens"] for row in usage.get("output_tokens_by_modality") or []}
-        if "video" not in by_kind:  # not told apart: the highest cost stays on the ledger
-            return data, None
-        text = (usage.get("total_output_tokens") or 0) - by_kind["video"] + (usage.get("total_thought_tokens") or 0)
-        usd = spend.video_cost(MODEL, usage.get("total_input_tokens") or 0, max(text, 0), by_kind["video"])
-        spend.settle_video(call, usd)
-        return data, usd
-
     def generate(self, request: VideoRequest, out_dir: Path, stop: threading.Event) -> VideoResult:
         if stop.is_set():
             raise VideoProviderError("timeout", "Đã dừng theo yêu cầu trước khi tạo video.")
-        key = self._key()
+        key = media.key()
+        if not key:
+            raise VideoProviderError("auth", "Chưa kết nối Gemini API Key ở AI & Provider.")
         seconds = max(4, min(int(request.duration_sec), 8))
         prompt = request.prompt.strip()
         if request.negative_prompt.strip():  # it has no field of its own in this API
             prompt += f"\nDo not include: {request.negative_prompt.strip()[:500]}."
-        body = json.dumps({"model": MODEL, "input": prompt, "response_format": {
-            "type": "video", "aspect_ratio": request.aspect_ratio, "resolution": request.resolution,
-            "duration": f"{seconds}s", "delivery": "uri"}}, ensure_ascii=False).encode("utf-8")
         try:
-            data, usd = self._ask(body, seconds, key)
-            videos = [part for step in data.get("steps") or [] if step.get("type") == "model_output"
-                      for part in step.get("content") or [] if part.get("type") == "video"]
+            videos, data, usd = media.make(key, MODEL, prompt, {
+                "type": "video", "aspect_ratio": request.aspect_ratio, "resolution": request.resolution,
+                "duration": f"{seconds}s", "delivery": "uri"}, seconds)
             if not videos:
                 raise VideoProviderError("safety_blocked", f"Google không trả về video (trạng thái: {data.get('status')}), "
                                          "thường do bộ lọc an toàn. Hãy sửa yêu cầu của chủ đề.")
             video = videos[0]
             raw = base64.b64decode(video["data"]) if video.get("data") else self._fetch(video["uri"], key)
+        except media.Refused as error:
+            code, status = error.args
+            raise VideoProviderError(code, f"{PROBLEMS[code]} (HTTP {status})") from None
         except spend.Capped:
             raise VideoProviderError("cap", "Đã chạm trần chi phí tháng của khóa Gemini nên chưa tạo video.") from None
         except TimeoutError:
@@ -176,10 +146,8 @@ class OmniVideoProvider(VideoProvider):
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / "omni-raw.mp4"
         path.write_bytes(raw)
-        usage = data.get("usage") or {}
-        return VideoResult(video_path=path, duration_sec=float(seconds), provider=self.provider_id, model=MODEL, estimated_usd=usd,
-                           usage={"input_tokens": usage.get("total_input_tokens"),
-                                  "output_tokens": (usage.get("total_output_tokens") or 0) + (usage.get("total_thought_tokens") or 0)})
+        return VideoResult(video_path=path, duration_sec=float(seconds), provider=self.provider_id, model=MODEL,
+                           estimated_usd=usd, usage=media.tokens(data))
 
 
 class MockVideoProvider(VideoProvider):

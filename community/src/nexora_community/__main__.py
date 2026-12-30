@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     rot.add_argument("args", nargs=argparse.REMAINDER)
 
     sub.add_parser("research", help="Find sources for the owner's topics that have none")
+    sub.add_parser("images", help="Draw the pictures of posts that have none")
     trend = sub.add_parser("trends", help="Suggest topics from current trends when an update is due")
     trend.add_argument("--now", action="store_true", help="update even when it is not due")
     sub.add_parser("try-model", help="Ask the model on stdin one question, for Bot Hub")
@@ -61,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import research
 
         return research.main()
+    if opts.command == "images":
+        from . import images
+
+        return images.main()
     if opts.command == "trends":
         from . import trends
 

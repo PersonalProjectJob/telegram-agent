@@ -7,6 +7,8 @@ from contextlib import closing
 import datetime as dt
 import json
 from pathlib import Path
+import re
+import shutil
 import sqlite3
 import time
 
@@ -16,6 +18,8 @@ STATES = ("draft", "approved", "paused")  # and "proposed": filled in from a tre
 TITLE, BRIEF, NOTE = 160, 4000, 300
 POST_TITLE, POST_TEXT = 120, 950  # what the Nexora form takes
 ATTEMPTS = 3
+FEWEST_IMAGES, MOST_IMAGES = 1, 4  # of every post; without one it is not sent
+IMAGE = re.compile(r"[0-9a-f]{20}\.jpg")
 STALE = 3 * 86400  # sources older than this are looked up again before another post
 VN = dt.timezone(dt.timedelta(hours=7))
 SCHEMA = """
@@ -30,6 +34,9 @@ CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, topic IN
 """
 ADDED = {"trend": "INTEGER NOT NULL DEFAULT 0", "facts": "TEXT NOT NULL DEFAULT '[]'", "sought": "REAL NOT NULL DEFAULT 0",
          "tries": "INTEGER NOT NULL DEFAULT 0", "trouble": "TEXT NOT NULL DEFAULT ''"}  # columns that older files lack
+# Pictures of a post: [{file, caption}], failed attempts to draw them, why, and how often the owner asked for others.
+DRAWN = {"images": "TEXT NOT NULL DEFAULT '[]'", "draws": "INTEGER NOT NULL DEFAULT 0", "draw_trouble": "TEXT NOT NULL DEFAULT ''",
+         "drawn": "INTEGER NOT NULL DEFAULT 0"}
 # A topic of the owner is written about only from `facts`, each with its source. One from a trend has its sources in the brief.
 # Post states: waiting (for the owner), approved, sending, published, uncertain (sent, not confirmed), rejected, failed.
 SENT = "('sending','published','uncertain')"
@@ -44,12 +51,13 @@ def _open(folder: Path) -> sqlite3.Connection:
         if fresh:
             path.chmod(0o600)
         db.executescript(SCHEMA)
-        for name in ADDED.keys() - {row["name"] for row in db.execute("PRAGMA table_info(topics)")}:
-            try:
-                db.execute(f"ALTER TABLE topics ADD COLUMN {name} {ADDED[name]}")
-            except sqlite3.OperationalError as error:
-                if "duplicate column" not in str(error):  # the bot or the Hub added it a moment ago
-                    raise
+        for table, columns in (("topics", ADDED), ("posts", DRAWN)):
+            for name in columns.keys() - {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+                try:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {columns[name]}")
+                except sqlite3.OperationalError as error:
+                    if "duplicate column" not in str(error):  # the bot or the Hub added it a moment ago
+                        raise
     except BaseException:
         db.close()
         raise
@@ -117,6 +125,10 @@ def _wait(db, now):
     return ""
 
 
+def _post(row) -> dict:
+    return dict(row, images=json.loads(row["images"]))
+
+
 def view(folder, video_counts: dict[int, dict[str, int]] | None = None) -> dict:
     with closing(_open(folder)) as db:
         today = _today(time.time()).date().isoformat()
@@ -137,8 +149,8 @@ def view(folder, video_counts: dict[int, dict[str, int]] | None = None) -> dict:
                               until=row["until"], state=row["state"], trend=row["trend"], facts=json.loads(row["facts"]), trouble=row["trouble"],
                               gave_up=row["tries"] >= ATTEMPTS, published=published, waiting=waiting,
                               approved=approved, full=published >= row["quota"], expired=bool(row["until"]) and row["until"] < today))
-        fields = "id, topic, topic_title, dna, title, text, category, state, auto, created, sent, note"
-        posts = [dict(row) for state in ("state IN ('waiting','approved','sending') ORDER BY id", "state NOT IN ('waiting','approved','sending') ORDER BY id DESC LIMIT 20")
+        fields = "id, topic, topic_title, dna, title, text, category, state, auto, created, sent, note, images, draw_trouble, draws"
+        posts = [_post(row) for state in ("state IN ('waiting','approved','sending') ORDER BY id", "state NOT IN ('waiting','approved','sending') ORDER BY id DESC LIMIT 20")
                  for row in db.execute(f"SELECT {fields} FROM posts WHERE {state}")]
         return dict(settings=_settings(db), topics=found, posts=posts, wait=_wait(db, time.time()))
 
@@ -196,9 +208,11 @@ def decide(folder, key, raw) -> str:
     if approve:
         title, text = _text(raw["title"], "Tiêu đề", POST_TITLE), _text(raw["text"], "Nội dung", POST_TEXT, lines=True)
     with _Write(folder) as db:
-        row = db.execute("SELECT state FROM posts WHERE id=?", (key,)).fetchone()
+        row = db.execute("SELECT state, images FROM posts WHERE id=?", (key,)).fetchone()
         if row is None:
             raise KeyError("Không tìm thấy bài.")
+        if approve and row["images"] == "[]":
+            raise ValueError("Bài chưa có hình minh họa. Hãy đợi hình hoặc bấm Tạo lại hình.")
         if row["state"] not in ("waiting", "approved", *(("failed",) if approve else ())):
             raise ValueError("Bài này đã được gửi hoặc đã xử lý. Hãy tải lại trang.")
         if approve:
@@ -206,6 +220,63 @@ def decide(folder, key, raw) -> str:
         else:
             db.execute("UPDATE posts SET state='rejected', note=? WHERE id=?", (note, key))
     return "approved" if approve else "rejected"
+
+
+def image_path(folder, key: int, name: str) -> Path:
+    if not IMAGE.fullmatch(name):
+        raise ValueError("Tên hình không hợp lệ.")
+    return Path(folder) / "post-images" / str(int(key)) / name
+
+
+def unillustrated(folder) -> list[dict]:
+    with closing(_open(folder)) as db:
+        return [dict(row) for row in db.execute("""SELECT id, dna, title, text, drawn FROM posts
+            WHERE state IN ('waiting','approved') AND images='[]' AND draws<? ORDER BY id""", (ATTEMPTS,))]
+
+
+def illustrated(folder, post: dict, images: list[dict], trouble: str = "") -> None:
+    """Keeps the pictures of a post, unless its text or the owner's wish changed meanwhile."""
+    same = (post["id"], post["title"], post["text"], post["drawn"])
+    where = "WHERE id=? AND title=? AND text=? AND drawn=? AND state IN ('waiting','approved')"
+    with _Write(folder) as db:
+        if images:
+            # Approved by the owner before there were pictures: they have not seen these yet.
+            db.execute("UPDATE posts SET images=?, draws=0, draw_trouble='', state=CASE WHEN auto=1 THEN state ELSE 'waiting' END " + where,
+                       (json.dumps(images[:MOST_IMAGES], ensure_ascii=False), *same))
+        else:
+            db.execute("UPDATE posts SET draws=draws+1, draw_trouble=? " + where, (trouble, *same))
+
+
+def change_images(folder, key, raw) -> str:
+    """The owner wants other pictures, or one of them gone."""
+    if not isinstance(raw, dict) or raw not in ({"action": "redraw"}, {"action": "drop", "file": raw.get("file")}):
+        raise ValueError("Yêu cầu về hình không hợp lệ.")
+    with _Write(folder) as db:
+        row = db.execute("SELECT state, images FROM posts WHERE id=?", (key,)).fetchone()
+        if row is None:
+            raise KeyError("Không tìm thấy bài.")
+        if row["state"] not in ("waiting", "approved"):
+            raise ValueError("Bài này đã được gửi hoặc đã xử lý. Hãy tải lại trang.")
+        if raw["action"] == "redraw":
+            db.execute("UPDATE posts SET images='[]', draws=0, draw_trouble='', drawn=drawn+1 WHERE id=?", (key,))
+            return "Tạo lại hình của bài"
+        images = json.loads(row["images"])
+        left = [image for image in images if image["file"] != raw["file"]]
+        if len(left) == len(images):
+            raise ValueError("Hình này không còn trong bài. Hãy tải lại trang.")
+        if len(left) < FEWEST_IMAGES:
+            raise ValueError(f"Mỗi bài cần ít nhất {FEWEST_IMAGES} hình. Hãy bấm Tạo lại hình.")
+        db.execute("UPDATE posts SET images=? WHERE id=?", (json.dumps(left, ensure_ascii=False), key))
+        return "Bỏ một hình của bài"
+
+
+def tidy_images(folder) -> None:
+    """Deletes pictures nobody needs: of rejected posts, and of posts sent more than 30 days ago."""
+    root = Path(folder) / "post-images"
+    with closing(_open(folder)) as db:
+        gone = [row["id"] for row in db.execute("SELECT id FROM posts WHERE state='rejected' OR state='published' AND sent<?", (time.time() - 30 * 86400,))]
+    for key in gone:
+        shutil.rmtree(root / str(key), ignore_errors=True)
 
 
 def _open_topics(db, now):
@@ -370,13 +441,13 @@ def due(folder, dnas, now=None) -> dict | None:
     with closing(_open(folder)) as db:
         if _wait(db, now):
             return None
-        for row in db.execute("SELECT p.* FROM posts p JOIN topics t ON t.id=p.topic WHERE p.state='approved' AND t.state='approved' ORDER BY p.id"):
+        for row in db.execute("SELECT p.* FROM posts p JOIN topics t ON t.id=p.topic WHERE p.state='approved' AND t.state='approved' AND p.images!='[]' ORDER BY p.id"):
             if row["dna"] in dnas:
-                return dict(row)
+                return _post(row)
     return None
 
 
-def claim(folder, key, title, text, now=None) -> str:
+def claim(folder, key, title, text, images, now=None) -> str:
     """The last step before sending. An empty string allows it, anything else is the reason to hold it."""
     now = time.time() if now is None else now
     with _Write(folder) as db:
@@ -385,7 +456,9 @@ def claim(folder, key, title, text, now=None) -> str:
             return "Bài chưa được OWNER duyệt"
         if row["topic_state"] != "approved":
             return "Chủ đề đang tạm dừng"
-        if (row["title"], row["text"]) != (title, text):
+        if not FEWEST_IMAGES <= len(images) <= MOST_IMAGES:
+            return "Bài chưa có hình minh họa"
+        if (row["title"], row["text"], [image["file"] for image in json.loads(row["images"])]) != (title, text, images):
             return "OWNER đã sửa bài, bản mới sẽ gửi ở lượt sau"
         reason = _wait(db, now)
         if not reason:
