@@ -84,10 +84,10 @@ option { background: var(--bg); color: var(--fg); }
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   select::picker-icon {
-    content: ""; flex: none; width: 8px; height: 8px; margin: 0 2px 4px auto;
-    border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+    content: ""; flex: none; width: 16px; height: 16px; margin-left: auto;
+    background: var(--fg-muted); mask: url("/static/chevron.svg") center / contain no-repeat; transition: rotate .15s;
   }
-  select:open::picker-icon { margin-block: 4px 0; transform: rotate(225deg); }
+  select:open::picker-icon { rotate: 180deg; }
   select:open { border-color: var(--link); outline: 3px solid var(--selected); outline-offset: 0; }
   select::picker(select) {
     box-sizing: border-box; min-width: anchor-size(width); max-width: calc(100vw - 24px);
@@ -102,7 +102,10 @@ option { background: var(--bg); color: var(--fg); }
     background: transparent; border-radius: 10px; white-space: normal; overflow-wrap: anywhere;
     cursor: pointer;
   }
-  select option::checkmark { order: 1; margin-left: auto; color: var(--link); }
+  select option::checkmark {
+    content: ""; order: 1; flex: none; width: 16px; height: 16px; margin-left: auto;
+    background: var(--link); mask: url("/static/check.svg") center / contain no-repeat;
+  }
   select option:enabled:hover { background: var(--muted); }
   select option:checked { background: var(--selected); color: var(--link); font-weight: 600; }
   select option:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
@@ -341,6 +344,16 @@ th { color: var(--fg-muted); font-weight: 600; }
 .check-item { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding: var(--sp-1) var(--sp-2);
               border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); cursor: pointer; }
 
+.chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.chip { display: inline-flex; align-items: center; min-height: 44px; padding-left: var(--sp-3); border: 1px solid var(--border); border-radius: 999px;
+        background: var(--muted); font-weight: 600; font-size: var(--t-xs); }
+.chip button { width: 44px; height: 42px; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--fg-muted); font-size: 18px; cursor: pointer; }
+.chip button:hover { color: var(--fg); }
+
+.facts summary { cursor: pointer; min-height: 32px; color: var(--fg-muted); font-size: var(--t-xs); }
+.facts ul { margin: 0; padding-left: var(--sp-4); display: grid; gap: var(--sp-1); font-size: var(--t-xs); }
+.facts li { overflow-wrap: anywhere; }
+
 .topic-settings { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-3); }
 .topic-settings .field { width: 150px; }
 .switch { display: flex; align-items: center; gap: var(--sp-3); min-height: 44px; cursor: pointer; font-weight: 600; }
@@ -355,6 +368,7 @@ th { color: var(--fg-muted); font-weight: 600; }
 .persona-list { display: grid; gap: var(--sp-2); }
 .persona-card { padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); display: grid; gap: var(--sp-2); }
 .persona-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: var(--sp-2); }
+.persona-top > :first-child { flex: 1 1 240px; min-width: 0; }  /* the text wraps before the buttons leave the line */
 .persona-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .persona-title strong { font-size: var(--t-md); }
 .persona-meta { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); color: var(--fg-muted); font-size: var(--t-xs); }

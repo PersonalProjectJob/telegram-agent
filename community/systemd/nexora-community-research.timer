@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly check for topics of Nexora Community that have no sources yet
+
+[Timer]
+OnCalendar=*-*-* *:48:00 Asia/Ho_Chi_Minh
+Persistent=false
+
+[Install]
+WantedBy=timers.target

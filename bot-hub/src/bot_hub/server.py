@@ -40,6 +40,8 @@ ASSETS = {
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/static/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/static/chevron.svg": ("chevron.svg", "image/svg+xml"),
+    "/static/check.svg": ("check.svg", "image/svg+xml"),
     # The vendors' own logos, from @lobehub/icons-static-svg 1.107.0 (MIT).
     **{f"/static/vendor-{name}.svg": (f"vendor-{name}.svg", "image/svg+xml")
        for name in ("openai", "claude", "antigravity", "gemini", "deepseek")},
@@ -59,6 +61,7 @@ COOKIE = "bothub_session"
 MAX_BODY = 65536
 MAX_CONNECTIONS = 64
 CONNECTION_SECONDS = 30  # for a whole connection, however slowly it sends
+SEARCH = {"trends": "nexora-community-trends-now.service", "research": "nexora-community-research.service"}
 
 
 class HubServer(ThreadingHTTPServer):
@@ -809,14 +812,14 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("community:decision", "decision.md", True,
                         f"Agent điều phối {'bật' if result['enabled'] else 'tắt'}, hướng dẫn {len(result['text'])} ký tự")
             return self._json(200, result)
-        found = re.fullmatch(r"/api/community/(topics|topic-settings|topic-posts)(?:/([1-9][0-9]{0,8}))?", path)
+        found = re.fullmatch(r"/api/community/(topics|topic-settings|topic-posts|trends|trend-settings)(?:/([1-9][0-9]{0,8}))?", path)
         if found:
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
             part, key = found[1], int(found[2]) if found[2] else None
             target = part + (f"/{key}" if key else "")
             try:
-                done = self.server.community_admin.change_topics(method, part, key, payload)
+                done, searches = self.server.community_admin.change_topics(method, part, key, payload)
             except KeyError as error:
                 return self._error(404, error.args[0])
             except ValueError as error:
@@ -826,7 +829,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._audit("community:topics", target, False, "Lỗi ghi sổ chủ đề")
                 return self._error(503, "Máy chủ chưa lưu được. Hãy thử lại.")
             self._audit("community:topics", target, True, done)
-            return self._json(200, self.server.community_admin.get_topics())
+            result = self.server.community_admin.get_topics()
+            for name in searches:  # at once; without this the hourly check would do it
+                started, message = self.server.hub.systemd.control(SEARCH[name], "user", "run_now")
+                self._audit("community:" + name, SEARCH[name], started, message)
+                if name == "trends" and started:  # the search itself may need a moment to say so
+                    result["trending"]["running"] = True
+            return self._json(200, result)
         if path == "/api/community/runtime" and method == "PUT":
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
@@ -850,9 +859,10 @@ class Handler(BaseHTTPRequestHandler):
             mapping = {
                 "dry_run": mgmt.community.dryrun_service,
                 "audit": mgmt.community.audit_service,
+                "trends": SEARCH["trends"],
             }
             if action not in mapping:
-                return self._error(400, "Hành động không hợp lệ (dry_run|audit).")
+                return self._error(400, "Hành động không hợp lệ (dry_run|audit|trends).")
             unit_name = mapping[action]
             done, message = self.server.hub.systemd.control(unit_name, "user", "run_now")
             self._audit(f"community:{action}", unit_name, done, message)

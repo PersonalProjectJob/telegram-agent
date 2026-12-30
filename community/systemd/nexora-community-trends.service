@@ -1,0 +1,13 @@
+[Unit]
+Description=Nexora Community topic suggestions from current trends
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/repos/nexora-bot-hub/community
+Environment=PYTHONPATH=/data/repos/nexora-bot-hub/community/src:/data/repos/nexora-bot-hub/common/src
+Environment=NEXORA_COMMUNITY_DRAFT_DIR=/data/repos/nexora-bot-hub/data/community-draft
+Environment=NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
+ExecStart=/data/repos/nexora-bot-hub/data/community-prod/venv/bin/python -m nexora_community trends
+TimeoutStartSec=5min
+UMask=0077

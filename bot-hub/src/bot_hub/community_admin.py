@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from agentfleet_common import decision, topics
+from agentfleet_common import decision, topics, trends
 
 from .timeutil import iso
 
@@ -507,28 +507,52 @@ class CommunityAdmin:
 
     def get_topics(self) -> dict:
         folder = self.runtime_config_path.parent
-        return dict(topics.view(folder), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
+        return dict(topics.view(folder), trending=trends.view(folder), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
                     limits=dict(title=topics.TITLE, brief=topics.BRIEF, note=topics.NOTE, post_title=topics.POST_TITLE, post_text=topics.POST_TEXT))
 
     def _dnas(self) -> list[str]:
         return [account["dna"] for account in self.activity_accounts()]
 
-    def change_topics(self, method: str, part: str, key: int | None, payload: object) -> str:
-        """Saves one change and returns what was done, for the audit log."""
+    def change_topics(self, method: str, part: str, key: int | None, payload: object) -> tuple[str, list[str]]:
+        """Saves one change. Returns what was done, for the audit log, and the searches it calls for: trends, research."""
+        done = self._change_topics(method, part, key, payload)
+        folder = self.runtime_config_path.parent
+        short = part in ("topics", "trends", "trend-settings") and trends.fill(folder) > 0
+        if part != "topics":
+            return done, []
+        if method == "DELETE":
+            return done, ["trends"] if short else []
+        return done, ["research"] if topics.unsourced(folder) else []
+
+    def _change_topics(self, method: str, part: str, key: int | None, payload: object) -> str:
         folder = self.runtime_config_path.parent
         if part == "topic-settings" and method == "PUT" and key is None:
             topics.save_settings(folder, payload)
             return (f"{'Duyệt từng bài' if payload['review'] else 'Chỉ duyệt chủ đề'}, tối đa {payload['daily']} bài mỗi ngày, cách nhau {payload['gap']} giờ")
+        if part == "topics" and method == "POST" and key is not None:
+            if payload != {"action": "research"}:
+                raise ValueError("Yêu cầu không hợp lệ.")
+            topics.seek_again(folder, key)
+            return "Tìm lại nguồn cho chủ đề"
         if part == "topics" and (method == "POST") == (key is None) and method in ("POST", "PUT"):
             # A topic keeps a persona that was removed later; the owner can still save it.
             old = next((row["dnas"] for row in topics.view(folder)["topics"] if row["id"] == key), []) if key else []
             topics.save_topic(folder, payload, {*self._dnas(), *old}, key)
             return f"{'Thêm' if key is None else 'Sửa'} chủ đề ({payload['state']}): {payload['title']}"[:200]
         if part == "topics" and method == "DELETE" and key is not None:
+            if trends.refuse(folder, key):
+                return "Từ chối chủ đề gợi ý"
             topics.delete_topic(folder, key)
             return "Xóa chủ đề"
         if part == "topic-posts" and method == "PUT" and key is not None:
             return "Duyệt bài" if topics.decide(folder, key, payload) == "approved" else "Từ chối bài"
+        if part == "trend-settings" and method == "PUT" and key is None:
+            trends.save_settings(folder, payload)
+            return f"Tự cập nhật xu hướng {'bật' if payload['active'] else 'tắt'}, mỗi {payload['hours']} giờ"
+        if part == "trends" and method == "POST" and key is not None:
+            action = payload.get("action") if isinstance(payload, dict) else None
+            trends.mark(folder, key, action)
+            return "Dùng gợi ý xu hướng" if action == "used" else "Bỏ qua gợi ý xu hướng"
         raise KeyError("Không tìm thấy.")
 
     def reset_runtime_config(self) -> dict:

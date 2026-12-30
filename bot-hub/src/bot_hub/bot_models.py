@@ -41,9 +41,11 @@ TASKS = {
                          "Kiểm tra bản nháp trước khi đăng. Bản nháp chưa được duyệt thì không đăng."),
     "community.similarity": ("Kiểm tra trùng ý", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
                              "So các bản nháp với nhau và với luồng để tìm ý trùng."),
+    "community.trends": ("Tìm xu hướng và nguồn", "Nexora Community", ("deepseek", "gemini"),
+                         "Tìm trên web các xu hướng để gợi ý chủ đề, và nguồn cho chủ đề OWNER thêm. Chưa chọn thì dùng model của Soạn nội dung nếu model đó tìm được web."),
 }
 # DeepSeek searches the web with this model alone; the others answer HTTP 400.
-ONLY = {"deals.research": {"deepseek": ["deepseek-flash"]}}
+ONLY = {task: {"deepseek": ["deepseek-flash"]} for task in ("deals.research", "community.trends")}
 # Claude Code has no list command. Its aliases always mean the newest model.
 CLAUDE = [dict(id="opus", efforts=LEVELS), dict(id="sonnet", efforts=LEVELS), dict(id="haiku", efforts=[]),
           dict(id="fable", efforts=LEVELS)]
@@ -149,6 +151,9 @@ class BotModels:
                 for row in rows if isinstance(row, dict) and row.get("vendor") in TASKS[task][2]] if isinstance(rows, list) else []
         if not rows and name == "plan":
             return self._saved("community.draft")
+        if not rows and name == "trends":
+            return [row for row in self._saved("community.draft") if row["vendor"] in TASKS[task][2]
+                    and row["model"] in ONLY[task].get(row["vendor"], [row["model"]])]
         if not rows and service == "community":
             return [dict(vendor="agy", model=self.default_model(), effort="")]
         return rows
@@ -179,7 +184,7 @@ class BotModels:
             if changed:
                 kept = _read_json(self.previous, {})
                 _atomic_write_json(self.previous, {**(kept if isinstance(kept, dict) else {}), **changed})
-            for task in sorted(wanted, key="community.plan".__eq__):  # last: without its own choice it follows the draft
+            for task in sorted(wanted, key=("community.plan", "community.trends").__contains__):  # last: without their own choice they follow the draft
                 if wanted[task] != self._saved(task):
                     self._write(task, wanted[task])
         return wanted
