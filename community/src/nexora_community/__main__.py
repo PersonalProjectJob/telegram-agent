@@ -24,6 +24,8 @@ def main(argv: list[str] | None = None) -> int:
     rot = sub.add_parser("rotation", help="Run scheduled or manual PROD persona rotation")
     rot.add_argument("args", nargs=argparse.REMAINDER)
 
+    trend = sub.add_parser("trends", help="Suggest topics from current trends when an update is due")
+    trend.add_argument("--now", action="store_true", help="update even when it is not due")
     sub.add_parser("try-model", help="Ask the model on stdin one question, for Bot Hub")
     run_cmd = sub.add_parser("runner", help="Sign a persona in to Nexora")
     run_cmd.add_argument("args", nargs=argparse.REMAINDER)
@@ -51,6 +53,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.argv = ["nexora_community rotation", *opts.args]
         rotation.main()
         return 0
+    if opts.command == "trends":
+        from . import trends
+
+        return trends.main(opts.now)
     if opts.command == "try-model":
         from . import agy
 

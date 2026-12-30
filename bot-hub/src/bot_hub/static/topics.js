@@ -8,7 +8,13 @@ const TopicsTab = (() => {
     waiting: ['Chờ duyệt', 'action'], approved: ['Đã duyệt, chờ tới lượt', 'ok'], sending: ['Đang gửi', ''], published: ['Đã đăng', 'ok'],
     uncertain: ['Cần kiểm tra trên Nexora', 'warn'], rejected: ['Đã từ chối', ''], failed: ['Không gửi được', 'error'],
   };
+  const SOURCE = { google: 'Google Trends', x: 'X.com', instagram: 'Instagram', tiktok: 'TikTok', web: 'Web' };
+  const PROBLEM = {
+    cap: 'đã chạm trần chi phí tháng', quota: 'hết hạn mức', auth: 'khóa API bị từ chối', timeout: 'quá thời gian chờ', busy: 'hãng đang quá tải',
+    no_model: 'chưa có model tìm được web, hãy chọn ở AI & Provider → Tìm xu hướng', bad_answer: 'model trả lời sai định dạng', cli_failure: 'hãng từ chối yêu cầu',
+  };
   let data = null;
+  let timer;
   let kind = '';
 
   const badge = ([label, tone]) => el('span', { class: `badge ${tone}`.trim() }, label);
@@ -61,7 +67,9 @@ const TopicsTab = (() => {
     dialog.querySelector('input, textarea, select')?.focus();
   }
 
-  function editTopic(topic) {
+  function editTopic(topic, trend) {
+    // A suggestion fills the form; nothing is approved until the owner saves it.
+    if (trend) topic = { title: trend.title, kind: trend.kind, brief: `${trend.brief}\n\nBối cảnh: ${trend.why}\nNguồn: ${trend.urls.join(' ')}`.slice(0, data.limits.brief), dnas: [], quota: 1, until: '' };
     const title = el('input', { type: 'text', maxlength: String(data.limits.title) });
     title.value = topic?.title || '';
     const type = el('select', null, Object.entries(KIND).map(([value, label]) => el('option', { value }, label)));
@@ -81,11 +89,14 @@ const TopicsTab = (() => {
       kind: type.value, title: title.value, brief: brief.value, quota: Number(quota.value), until: until.value, state: status,
       dnas: boxes.map((label) => label.firstChild).filter((box) => box.checked).map((box) => box.value),
     });
-    const save = (status, done) => () => send(topic ? `topics/${topic.id}` : 'topics', topic ? 'PUT' : 'POST', values(status), done);
+    const save = (status, done) => async () => {
+      await send(topic?.id ? `topics/${topic.id}` : 'topics', topic?.id ? 'PUT' : 'POST', values(status), done);
+      if (trend) await attempt(`trends/${trend.id}`, 'POST', { action: 'used' }, done);
+    };
     const actions = topic?.state === 'approved'
       ? [['Lưu', 'primary', save('approved', 'Đã lưu chủ đề.')]]
       : [['Lưu', '', save(topic?.state || 'draft', 'Đã lưu chủ đề.')], ['Lưu và duyệt', 'primary', save('approved', 'Đã duyệt chủ đề.')]];
-    dialogOf(topic ? 'Sửa chủ đề' : 'Thêm chủ đề', [
+    dialogOf(topic?.id ? 'Sửa chủ đề' : 'Thêm chủ đề', [
       field('tp-title', 'Chủ đề *', title),
       field('tp-kind', 'Loại', type, 'Chủ đề Video mới chỉ được lưu sẵn, chưa có bot đăng video.'),
       field('tp-brief', 'Yêu cầu (Markdown)', brief, 'Bot phải theo các yêu cầu này khi viết.'),
@@ -178,6 +189,87 @@ const TopicsTab = (() => {
     return form;
   }
 
+  function trendCard(trend) {
+    return el('article', { class: 'persona-card', 'data-trend': String(trend.id) },
+      el('div', { class: 'persona-top' },
+        el('div', null,
+          el('div', { class: 'persona-title' }, el('strong', null, trend.title), el('span', { class: 'badge' }, SOURCE[trend.source]),
+            trend.kind === 'video' ? el('span', { class: 'badge' }, KIND.video) : null),
+          el('div', { class: 'persona-meta' }, el('span', null, when(new Date(trend.found * 1000).toISOString())),
+            el('span', null, trend.checked ? 'Có nguồn từ Google' : 'Link do AI đưa ra, chưa kiểm chứng'))),
+        el('div', { class: 'persona-actions' }, button('Tạo chủ đề', () => editTopic(null, trend), 'primary'),
+          button('Bỏ qua', () => attempt(`trends/${trend.id}`, 'POST', { action: 'dismissed' }, 'Đã bỏ qua gợi ý.')))),
+      el('p', { class: 'topic-text', dir: 'auto' }, trend.why),
+      el('div', { class: 'persona-meta' }, trend.urls.map((url) => el('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow' }, new URL(url).hostname.replace(/^www\./, '')))));
+  }
+
+  function editTrendSettings() {
+    const now = data.trending.settings;
+    const active = el('input', { type: 'checkbox', role: 'switch' });
+    active.checked = now.active;
+    const hours = el('input', { type: 'number', min: '6', max: '168' });
+    hours.value = String(now.hours);
+    const focus = el('textarea', { rows: '5', maxlength: '1000' });
+    focus.value = now.focus;
+    const regions = [['US', 'Mỹ'], ['VN', 'Việt Nam']].map(([value, label]) => {
+      const box = el('input', { type: 'checkbox', value });
+      box.checked = now.regions.includes(value);
+      return el('label', { class: 'check-item' }, box, label);
+    });
+    dialogOf('Cài đặt xu hướng', [
+      el('label', { class: 'switch' }, active, 'Tự cập nhật xu hướng'),
+      field('tp-tr-hours', 'Cập nhật mỗi (giờ)', hours, 'Mỗi lần cập nhật là một lần gọi model có tìm web, tính vào trần chi phí tháng.'),
+      field('tp-tr-focus', 'Lĩnh vực quan tâm', focus, 'Chỉ gợi ý xu hướng hợp với mô tả này.'),
+      el('div', { class: 'field', role: 'group', 'aria-label': 'Khu vực' }, el('b', null, 'Khu vực'), el('div', { class: 'check-grid' }, regions)),
+    ], [['Lưu', 'primary', () => send('trend-settings', 'PUT', { active: active.checked, hours: Number(hours.value), focus: focus.value,
+      regions: regions.map((label) => label.firstChild).filter((box) => box.checked).map((box) => box.value) }, 'Đã lưu cài đặt xu hướng.')]]);
+  }
+
+  /* Reads only the state of the update, so that nothing the owner is typing is lost. */
+  function follow(since, left = 60) {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (state.tab !== 'topics' || left <= 0) return;
+      try {
+        const fresh = await apiJson('/api/community/topics');
+        if (state.tab !== 'topics' || !fresh) return;
+        if (fresh.trending.settings.finished > since) {
+          data = fresh;
+          render();
+          return;
+        }
+      } catch (error) { if (error instanceof Unauthorized) return showLogin(); }
+      follow(since, left - 1);
+    }, 5000);
+  }
+
+  function trendPanel() {
+    const { settings, trends, running } = data.trending;
+    const refresh = button(running ? 'Đang cập nhật…' : 'Cập nhật ngay', async () => {
+      refresh.disabled = true;
+      try {
+        await apiJson('/api/community/actions', { method: 'POST', body: JSON.stringify({ action: 'trends' }) });
+        refresh.textContent = 'Đang cập nhật…';
+        showToast('Đang tìm xu hướng, thường mất 1 đến 2 phút.');
+        follow(settings.finished);
+      } catch (error) {
+        refresh.disabled = false;
+        if (error instanceof Unauthorized) return showLogin();
+        showToast(error.message || 'Chưa chạy được.', 'error');
+      }
+    });
+    refresh.disabled = running;
+    if (running) follow(settings.finished);
+    const last = settings.updated ? `Cập nhật lúc ${when(new Date(settings.updated * 1000).toISOString())}.` : 'Chưa cập nhật lần nào.';
+    return el('section', { class: 'card panel', 'data-key': 'tp-trends' },
+      el('div', { class: 'panel-head' }, el('h3', null, `Gợi ý từ xu hướng (${trends.length})`),
+        el('div', { class: 'toolbar' }, refresh, button('Cài đặt', editTrendSettings))),
+      el('div', { class: 'c' },
+        el('p', { class: 'muted' }, `${last} ${settings.active ? `Tự cập nhật mỗi ${settings.hours} giờ.` : 'Tự cập nhật đang tắt.'} Nội dung do AI tóm tắt, hãy mở nguồn trước khi duyệt. Gợi ý chỉ thành bài khi bạn tạo và duyệt chủ đề.`),
+        settings.problem ? el('p', { class: 'error-text' }, `Lần gần nhất chưa được: ${PROBLEM[settings.problem] || 'lỗi không rõ'}.`) : null,
+        trends.length ? el('div', { class: 'persona-list' }, trends.map(trendCard)) : null));
+  }
+
   function render() {
     const open = data.posts.filter((post) => ['waiting', 'approved', 'sending'].includes(post.state));
     const past = data.posts.filter((post) => !open.includes(post));
@@ -194,6 +286,7 @@ const TopicsTab = (() => {
           el('div', { class: 'toolbar' }, filter, button('+ Thêm chủ đề', () => editTopic(null), 'primary'))),
         el('div', { class: 'c' }, shown.length ? el('div', { class: 'persona-list' }, shown.map(topicCard))
           : el('p', { class: 'muted' }, 'Chưa có chủ đề. Bot chỉ đăng bài mới khi có chủ đề đã duyệt.'))),
+      trendPanel(),
       past.length ? panel('Bài gần đây', 'tp-past', el('div', { class: 'persona-list' }, past.map(postCard))) : '');
   }
 

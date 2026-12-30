@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly check whether the topic suggestions of Nexora Community are due (interval set in Bot Hub)
+
+[Timer]
+OnCalendar=*-*-* *:33:00 Asia/Ho_Chi_Minh
+Persistent=false
+
+[Install]
+WantedBy=timers.target

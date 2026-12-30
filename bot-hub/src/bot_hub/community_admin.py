@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from agentfleet_common import decision, topics
+from agentfleet_common import decision, topics, trends
 
 from .timeutil import iso
 
@@ -507,7 +507,7 @@ class CommunityAdmin:
 
     def get_topics(self) -> dict:
         folder = self.runtime_config_path.parent
-        return dict(topics.view(folder), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
+        return dict(topics.view(folder), trending=trends.view(folder), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
                     limits=dict(title=topics.TITLE, brief=topics.BRIEF, note=topics.NOTE, post_title=topics.POST_TITLE, post_text=topics.POST_TEXT))
 
     def _dnas(self) -> list[str]:
@@ -529,6 +529,13 @@ class CommunityAdmin:
             return "Xóa chủ đề"
         if part == "topic-posts" and method == "PUT" and key is not None:
             return "Duyệt bài" if topics.decide(folder, key, payload) == "approved" else "Từ chối bài"
+        if part == "trend-settings" and method == "PUT" and key is None:
+            trends.save_settings(folder, payload)
+            return f"Tự cập nhật xu hướng {'bật' if payload['active'] else 'tắt'}, mỗi {payload['hours']} giờ"
+        if part == "trends" and method == "POST" and key is not None:
+            action = payload.get("action") if isinstance(payload, dict) else None
+            trends.mark(folder, key, action)
+            return "Dùng gợi ý xu hướng" if action == "used" else "Bỏ qua gợi ý xu hướng"
         raise KeyError("Không tìm thấy.")
 
     def reset_runtime_config(self) -> dict:

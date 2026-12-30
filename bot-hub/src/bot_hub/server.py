@@ -811,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("community:decision", "decision.md", True,
                         f"Agent điều phối {'bật' if result['enabled'] else 'tắt'}, hướng dẫn {len(result['text'])} ký tự")
             return self._json(200, result)
-        found = re.fullmatch(r"/api/community/(topics|topic-settings|topic-posts)(?:/([1-9][0-9]{0,8}))?", path)
+        found = re.fullmatch(r"/api/community/(topics|topic-settings|topic-posts|trends|trend-settings)(?:/([1-9][0-9]{0,8}))?", path)
         if found:
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
@@ -852,9 +852,10 @@ class Handler(BaseHTTPRequestHandler):
             mapping = {
                 "dry_run": mgmt.community.dryrun_service,
                 "audit": mgmt.community.audit_service,
+                "trends": "nexora-community-trends-now.service",
             }
             if action not in mapping:
-                return self._error(400, "Hành động không hợp lệ (dry_run|audit).")
+                return self._error(400, "Hành động không hợp lệ (dry_run|audit|trends).")
             unit_name = mapping[action]
             done, message = self.server.hub.systemd.control(unit_name, "user", "run_now")
             self._audit(f"community:{action}", unit_name, done, message)
