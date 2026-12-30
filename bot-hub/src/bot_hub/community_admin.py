@@ -513,8 +513,13 @@ class CommunityAdmin:
     def _dnas(self) -> list[str]:
         return [account["dna"] for account in self.activity_accounts()]
 
-    def change_topics(self, method: str, part: str, key: int | None, payload: object) -> str:
-        """Saves one change and returns what was done, for the audit log."""
+    def change_topics(self, method: str, part: str, key: int | None, payload: object) -> tuple[str, bool]:
+        """Saves one change. Returns what was done, for the audit log, and whether new trends are needed to fill the list again."""
+        done = self._change_topics(method, part, key, payload)
+        short = part in ("topics", "trends", "trend-settings") and trends.fill(self.runtime_config_path.parent) > 0
+        return done, short and part == "topics" and method == "DELETE"
+
+    def _change_topics(self, method: str, part: str, key: int | None, payload: object) -> str:
         folder = self.runtime_config_path.parent
         if part == "topic-settings" and method == "PUT" and key is None:
             topics.save_settings(folder, payload)
@@ -525,6 +530,8 @@ class CommunityAdmin:
             topics.save_topic(folder, payload, {*self._dnas(), *old}, key)
             return f"{'Thêm' if key is None else 'Sửa'} chủ đề ({payload['state']}): {payload['title']}"[:200]
         if part == "topics" and method == "DELETE" and key is not None:
+            if trends.refuse(folder, key):
+                return "Từ chối chủ đề gợi ý"
             topics.delete_topic(folder, key)
             return "Xóa chủ đề"
         if part == "topic-posts" and method == "PUT" and key is not None:

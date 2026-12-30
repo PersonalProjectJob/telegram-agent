@@ -3,7 +3,7 @@
 /* The owner's topics for new Community posts, the approval switch and the posts waiting for a decision. */
 const TopicsTab = (() => {
   const KIND = { post: 'Bài viết', video: 'Video' };
-  const STATE = { draft: ['Nháp', ''], approved: ['Đã duyệt', 'ok'], paused: ['Tạm dừng', 'warn'] };
+  const STATE = { proposed: ['Chờ duyệt', 'action'], draft: ['Nháp', ''], approved: ['Đã duyệt', 'ok'], paused: ['Tạm dừng', 'warn'] };
   const POST = {
     waiting: ['Chờ duyệt', 'action'], approved: ['Đã duyệt, chờ tới lượt', 'ok'], sending: ['Đang gửi', ''], published: ['Đã đăng', 'ok'],
     uncertain: ['Cần kiểm tra trên Nexora', 'warn'], rejected: ['Đã từ chối', ''], failed: ['Không gửi được', 'error'],
@@ -94,9 +94,9 @@ const TopicsTab = (() => {
       await send(topic?.id ? `topics/${topic.id}` : 'topics', topic?.id ? 'PUT' : 'POST', values(status), done);
       if (trend) await attempt(`trends/${trend.id}`, 'POST', { action: 'used' }, done);
     };
-    const actions = topic?.state === 'approved'
-      ? [['Lưu', 'primary', save('approved', 'Đã lưu chủ đề.')]]
-      : [['Lưu', '', save(topic?.state || 'draft', 'Đã lưu chủ đề.')], ['Lưu và duyệt', 'primary', save('approved', 'Đã duyệt chủ đề.')]];
+    const actions = !topic?.id || topic.state === 'approved'  // what the owner adds needs no second approval
+      ? [['Lưu', 'primary', save('approved', topic?.id ? 'Đã lưu chủ đề.' : 'Đã thêm và duyệt chủ đề.')]]
+      : [['Lưu', '', save(topic.state, 'Đã lưu chủ đề.')], ['Lưu và duyệt', 'primary', save('approved', 'Đã duyệt chủ đề.')]];
     dialogOf(topic?.id ? 'Sửa chủ đề' : 'Thêm chủ đề', [
       field('tp-title', 'Chủ đề *', title),
       field('tp-kind', 'Loại', type, 'Chủ đề Video mới chỉ được lưu sẵn, chưa có bot đăng video.'),
@@ -140,6 +140,8 @@ const TopicsTab = (() => {
   }
 
   function topicCard(topic) {
+    const proposed = topic.state === 'proposed';
+    const from = data.trending.countries[data.trending.origin[topic.trend]];
     const set = (status, done) => () => attempt(`topics/${topic.id}`, 'PUT',
       { kind: topic.kind, title: topic.title, brief: topic.brief, dnas: topic.dnas, quota: topic.quota, until: topic.until, state: status }, done);
     return el('article', { class: 'persona-card', 'data-topic': String(topic.id) },
@@ -148,17 +150,25 @@ const TopicsTab = (() => {
           el('div', { class: 'persona-title' }, el('strong', null, topic.title), el('span', { class: 'badge' }, KIND[topic.kind]), badge(STATE[topic.state]),
             topic.full ? badge(['Đã đăng đủ', 'ok']) : topic.expired ? badge(['Hết hạn', 'warn']) : null),
           el('div', { class: 'persona-meta' },
-            el('span', null, `Đã đăng ${topic.published}/${topic.quota}`),
+            from ? el('span', null, `Từ xu hướng tại ${from}`) : null,
+            proposed ? null : el('span', null, `Đã đăng ${topic.published}/${topic.quota}`),
             topic.waiting ? el('span', null, `${topic.waiting} bài chờ duyệt`) : null,
             el('span', null, topic.dnas.length ? `DNA: ${topic.dnas.join(', ')}` : 'DNA: Agent tự chọn'),
             el('span', null, topic.until ? `Đến ${day(topic.until)}` : 'Không giới hạn thời gian'))),
         el('div', { class: 'persona-actions' },
           topic.state === 'approved' ? button('Tạm dừng', set('paused', 'Đã tạm dừng chủ đề.')) : button('Duyệt', set('approved', 'Đã duyệt chủ đề.'), 'primary'),
           button('Sửa', () => editTopic(topic)),
-          button('Xóa', () => askConfirm('Xóa chủ đề', `Xóa "${topic.title}"? Các bài đang chờ của chủ đề này sẽ bị hủy. Bài đã đăng vẫn còn trên Nexora.`, 'Xóa', true,
+          proposed ? button('Từ chối', refuseTopic(topic), 'danger') : button('Xóa', () => askConfirm('Xóa chủ đề', `Xóa "${topic.title}"? Các bài đang chờ của chủ đề này sẽ bị hủy. Bài đã đăng vẫn còn trên Nexora.`, 'Xóa', true,
             () => attempt(`topics/${topic.id}`, 'DELETE', {}, 'Đã xóa chủ đề.')), 'danger'))),
       topic.brief ? el('p', { class: 'topic-text', dir: 'auto' }, topic.brief) : null);
   }
+
+  /* The server puts the next suggestion in its place, or starts a search when none is left. */
+  const refuseTopic = (topic) => async () => {
+    const since = data.trending.settings.finished;
+    await attempt(`topics/${topic.id}`, 'DELETE', {}, 'Đã từ chối. Chủ đề khác sẽ được bổ sung.');
+    if (data.trending.taken < data.trending.slots) follow(since);
+  };
 
   function settingsForm() {
     const review = el('input', { type: 'checkbox', role: 'switch', id: 'tp-review' });
@@ -304,7 +314,13 @@ const TopicsTab = (() => {
   function render() {
     const open = data.posts.filter((post) => ['waiting', 'approved', 'sending'].includes(post.state));
     const past = data.posts.filter((post) => !open.includes(post));
-    const shown = data.topics.filter((topic) => !kind || topic.kind === kind);
+    const shown = data.topics.filter((topic) => !kind || topic.kind === kind)
+      .sort((one, two) => (two.state === 'proposed') - (one.state === 'proposed'));
+    const { taken, slots, running, settings } = data.trending;
+    const proposed = data.topics.filter((topic) => topic.state === 'proposed').length;
+    const filling = !settings.active ? `Tự bổ sung đang tắt (bật ở Gợi ý từ xu hướng → Cài đặt).`
+      : taken >= slots ? 'Khi bạn từ chối hoặc một chủ đề đăng xong, chủ đề mới sẽ được bổ sung.'
+        : running ? 'Đang tìm thêm chủ đề…' : 'Hết gợi ý phù hợp, bot sẽ tự tìm tiếp trong vài giờ tới. Bấm "Cập nhật ngay" để tìm luôn.';
     const filter = el('select', { 'aria-label': 'Lọc theo loại' }, [['', 'Mọi loại'], ...Object.entries(KIND)].map(([value, label]) => el('option', { value }, label)));
     filter.value = kind;
     filter.addEventListener('change', () => { kind = filter.value; render(); });
@@ -315,7 +331,7 @@ const TopicsTab = (() => {
       el('section', { class: 'card panel' },
         el('div', { class: 'panel-head' }, el('h3', null, `Chủ đề (${shown.length})`),
           el('div', { class: 'toolbar' }, filter, button('+ Thêm chủ đề', () => editTopic(null), 'primary'))),
-        el('div', { class: 'c' }, shown.length ? el('div', { class: 'persona-list' }, shown.map(topicCard))
+        el('div', { class: 'c' }, el('p', { class: 'muted' }, `Đang có ${taken}/${slots} chủ đề bài viết${proposed ? `, ${proposed} chờ bạn duyệt` : ''}. ${filling} Chủ đề bạn tự thêm được duyệt luôn.`), shown.length ? el('div', { class: 'persona-list' }, shown.map(topicCard))
           : el('p', { class: 'muted' }, 'Chưa có chủ đề. Bot chỉ đăng bài mới khi có chủ đề đã duyệt.'))),
       trendPanel(),
       past.length ? panel('Bài gần đây', 'tp-past', el('div', { class: 'persona-list' }, past.map(postCard))) : '');

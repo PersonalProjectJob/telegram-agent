@@ -1,14 +1,16 @@
-"""What people talk about now, as suggestions for topics. The bot fills them, the owner turns them into topics or drops them.
+"""What people talk about now, as suggestions for topics. `fill` keeps the owner's list at five topics with them.
 
-A suggestion is never written about by itself: only an approved topic in topics.py leads to a post.
+A suggestion is never written about by itself: a topic filled in from one waits for the owner, and only an approved topic
+in topics.py leads to a post.
 """
 from contextlib import closing
+import datetime as dt
 import json
 import re
 import time
 from urllib.parse import urlsplit
 
-from .topics import BRIEF, TITLE, _Write, _number, _open, _text, KINDS
+from .topics import BRIEF, SENT, TITLE, VN, _Write, _number, _open, _text, KINDS
 
 SOURCES = ("google", "x", "instagram", "tiktok", "web")
 # Google Trends code -> name. The owner picks countries; where the server stands or its IP plays no part.
@@ -22,6 +24,9 @@ EACH = 3  # suggestions shown for one country
 FOCUS = 1000
 KEEP = 3 * 86400  # an unused suggestion older than this is no trend any more
 RETRY = 3600
+SLOTS = 5  # topics to keep in the list, the owner's own included
+SHORT = 3 * 3600  # between searches while the list is short and no suggestion is left
+OPEN_DAYS = 7  # a topic filled in from a trend and not used by then is dropped or ends
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trend_settings (id INTEGER PRIMARY KEY CHECK (id=1), active INTEGER NOT NULL, hours INTEGER NOT NULL,
   countries TEXT NOT NULL, focus TEXT NOT NULL, started REAL NOT NULL DEFAULT 0, finished REAL NOT NULL DEFAULT 0, updated REAL NOT NULL DEFAULT 0,
@@ -60,18 +65,72 @@ def save_settings(folder, raw) -> None:
         db.execute("UPDATE trend_settings SET active=?, hours=?, countries=?, focus=?", values)
 
 
+def _new(db, countries):
+    """The newest unused suggestions of each chosen country, the best first."""
+    left, found = dict.fromkeys(countries, EACH), []
+    for row in db.execute("SELECT * FROM trends WHERE state='new' AND found>=? ORDER BY found DESC, id", (time.time() - KEEP,)):
+        if left.get(row["country"]):
+            left[row["country"]] -= 1
+            found.append(row)
+    return found
+
+
+def _taken(db) -> int:
+    """Topics that still lead, or may lead, to a post. Paused, finished and expired ones and videos leave their place."""
+    today = dt.datetime.now(VN).date().isoformat()
+    return db.execute(f"""SELECT count(*) FROM topics t WHERE kind='post' AND state IN ('approved','proposed') AND (until='' OR until>=?)
+                          AND (SELECT count(*) FROM posts p WHERE p.topic=t.id AND p.state IN {SENT}) < quota""", (today,)).fetchone()[0]
+
+
+def fill(folder) -> int:
+    """Puts suggestions into the list until it holds SLOTS topics, each waiting for the owner. Returns how many are missing."""
+    now = settings(folder)
+    if not now["active"]:
+        return 0
+    today = dt.datetime.now(VN).date()
+    with _Write(folder) as db:
+        db.execute("DELETE FROM topics WHERE state='proposed' AND until!='' AND until<?", (today.isoformat(),))
+        missing, rows, turn = SLOTS - _taken(db), [], {}
+        titles = {row[0].casefold() for row in db.execute("SELECT title FROM topics")}
+        for row in _new(db, now["countries"]):
+            if row["kind"] == "post" and row["title"].casefold() not in titles:  # no bot posts videos yet
+                turn[row["country"]] = turn.get(row["country"], 0) + 1
+                rows.append((turn[row["country"]], row))
+        for _, row in sorted(rows, key=lambda one: one[0])[:max(missing, 0)]:  # the countries take turns
+            sources = f"\n\nBối cảnh: {row['why']}\nNguồn: {' '.join(json.loads(row['urls']))}"
+            db.execute("INSERT INTO topics (kind,title,brief,dnas,quota,until,state,updated,trend) VALUES ('post',?,?,'',1,?,'proposed',?,?)",
+                       (row["title"], row["brief"][:max(BRIEF - len(sources), 0)] + sources, (today + dt.timedelta(days=OPEN_DAYS)).isoformat(), time.time(), row["id"]))
+            db.execute("UPDATE trends SET state='used' WHERE id=?", (row["id"],))
+            missing -= 1
+    return max(missing, 0)
+
+
+def refuse(folder, key) -> bool:
+    """The owner turns down a topic that `fill` put in. False when it is another kind of topic."""
+    _tables(folder)
+    with _Write(folder) as db:
+        row = db.execute("SELECT trend FROM topics WHERE id=? AND state='proposed'", (key,)).fetchone()
+        if row:
+            db.execute("DELETE FROM topics WHERE id=?", (key,))
+            db.execute("UPDATE trends SET state='refused' WHERE id=?", (row["trend"],))
+    return bool(row)
+
+
+def refused(folder) -> list[str]:
+    with closing(_open(folder)) as db:
+        return [row[0] for row in db.execute("SELECT title FROM trends WHERE state='refused' ORDER BY id DESC LIMIT 20")]
+
+
 def view(folder) -> dict:
     now, found = settings(folder), []
-    left = dict.fromkeys(now["countries"], EACH)  # the newest of each chosen country
     with closing(_open(folder)) as db:
-        for row in db.execute("SELECT * FROM trends WHERE state='new' AND found>=? ORDER BY found DESC, id", (time.time() - KEEP,)):
-            if not left.get(row["country"]):
-                continue
-            left[row["country"]] -= 1
+        taken = _taken(db)
+        origin = {row["id"]: row["country"] for row in db.execute("SELECT id, country FROM trends WHERE id IN (SELECT trend FROM topics)")}
+        for row in _new(db, now["countries"]):
             found.append(dict(id=row["id"], country=row["country"], title=row["title"], kind=row["kind"], source=row["source"], why=row["why"], brief=row["brief"],
                               urls=json.loads(row["urls"]), checked=bool(row["checked"]), found=row["found"]))
     # A run that died leaves `started` behind; the unit is stopped after five minutes.
-    return dict(settings=now, trends=found, countries=COUNTRIES, most=MOST, each=EACH, running=now["started"] > now["finished"] and time.time() - now["started"] < 330)
+    return dict(settings=now, trends=found, taken=taken, slots=SLOTS, origin=origin, countries=COUNTRIES, most=MOST, each=EACH, running=now["started"] > now["finished"] and time.time() - now["started"] < 330)
 
 
 def mark(folder, key, action) -> None:
@@ -83,10 +142,11 @@ def mark(folder, key, action) -> None:
             raise KeyError("Không tìm thấy gợi ý.")
 
 
-def begin(folder, forced=False) -> dict | None:
-    """The settings when an update is due or was asked for, else None."""
+def begin(folder, forced=False, short=False) -> dict | None:
+    """The settings when an update is due or was asked for, else None. `short`: the list lacks topics, so do not wait the full time."""
     found, now = settings(folder), time.time()
-    if not forced and (not found["active"] or now - found["updated"] < found["hours"] * 3600 - 600 or now - found["started"] < RETRY - 600):
+    every = min(SHORT, found["hours"] * 3600) if short else found["hours"] * 3600
+    if not forced and (not found["active"] or now - found["updated"] < every - 600 or now - found["started"] < RETRY - 600):
         return None
     with _Write(folder) as db:
         db.execute("UPDATE trend_settings SET started=?", (now,))
@@ -94,9 +154,10 @@ def begin(folder, forced=False) -> dict | None:
 
 
 def known(folder) -> list[str]:
-    """Titles suggested lately, whatever became of them."""
+    """Titles suggested lately, whatever became of them, and the topics there are."""
     with closing(_open(folder)) as db:
-        return [row[0] for row in db.execute("SELECT title FROM trends WHERE found>=? ORDER BY id DESC LIMIT 100", (time.time() - 14 * 86400,))]
+        return [row[0] for row in db.execute("SELECT title FROM topics UNION SELECT title FROM (SELECT title FROM trends WHERE found>=? ORDER BY id DESC LIMIT 100)",
+                                             (time.time() - 14 * 86400,))]
 
 
 def finish(folder, rows, problem="", done=None) -> int:

@@ -61,6 +61,7 @@ COOKIE = "bothub_session"
 MAX_BODY = 65536
 MAX_CONNECTIONS = 64
 CONNECTION_SECONDS = 30  # for a whole connection, however slowly it sends
+TRENDS_NOW = "nexora-community-trends-now.service"
 
 
 class HubServer(ThreadingHTTPServer):
@@ -818,7 +819,7 @@ class Handler(BaseHTTPRequestHandler):
             part, key = found[1], int(found[2]) if found[2] else None
             target = part + (f"/{key}" if key else "")
             try:
-                done = self.server.community_admin.change_topics(method, part, key, payload)
+                done, search = self.server.community_admin.change_topics(method, part, key, payload)
             except KeyError as error:
                 return self._error(404, error.args[0])
             except ValueError as error:
@@ -828,7 +829,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._audit("community:topics", target, False, "Lỗi ghi sổ chủ đề")
                 return self._error(503, "Máy chủ chưa lưu được. Hãy thử lại.")
             self._audit("community:topics", target, True, done)
-            return self._json(200, self.server.community_admin.get_topics())
+            if search:  # no suggestion is left for the free place; without this the hourly check would look for one
+                started, message = self.server.hub.systemd.control(TRENDS_NOW, "user", "run_now")
+                self._audit("community:trends", TRENDS_NOW, started, message)
+            result = self.server.community_admin.get_topics()
+            if search and started:  # the search itself may need a moment to say so
+                result["trending"]["running"] = True
+            return self._json(200, result)
         if path == "/api/community/runtime" and method == "PUT":
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
@@ -852,7 +859,7 @@ class Handler(BaseHTTPRequestHandler):
             mapping = {
                 "dry_run": mgmt.community.dryrun_service,
                 "audit": mgmt.community.audit_service,
-                "trends": "nexora-community-trends-now.service",
+                "trends": TRENDS_NOW,
             }
             if action not in mapping:
                 return self._error(400, "Hành động không hợp lệ (dry_run|audit|trends).")

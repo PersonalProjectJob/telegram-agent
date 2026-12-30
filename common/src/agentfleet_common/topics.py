@@ -11,7 +11,7 @@ import time
 
 FILE = "topics.sqlite3"
 KINDS = ("post", "video")  # no bot publishes video yet; those topics are only kept
-STATES = ("draft", "approved", "paused")
+STATES = ("draft", "approved", "paused")  # and "proposed": filled in from a trend by trends.fill, waiting for the owner
 TITLE, BRIEF, NOTE = 160, 4000, 300
 POST_TITLE, POST_TEXT = 120, 950  # what the Nexora form takes
 ATTEMPTS = 3
@@ -20,7 +20,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id=1), review INTEGER NOT NULL, daily INTEGER NOT NULL, gap INTEGER NOT NULL);
 INSERT OR IGNORE INTO settings VALUES (1, 1, 3, 4);
 CREATE TABLE IF NOT EXISTS topics (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
-  dnas TEXT NOT NULL, quota INTEGER NOT NULL, until TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL);
+  dnas TEXT NOT NULL, quota INTEGER NOT NULL, until TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL, trend INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, topic INTEGER NOT NULL, topic_title TEXT NOT NULL, dna TEXT NOT NULL,
   title TEXT NOT NULL, text TEXT NOT NULL, category TEXT NOT NULL, state TEXT NOT NULL, auto INTEGER NOT NULL, created REAL NOT NULL,
   sent REAL, attempts INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
@@ -38,6 +38,12 @@ def _open(folder: Path) -> sqlite3.Connection:
         if fresh:
             path.chmod(0o600)
         db.executescript(SCHEMA)
+        if "trend" not in {row["name"] for row in db.execute("PRAGMA table_info(topics)")}:  # files from before proposals
+            try:
+                db.execute("ALTER TABLE topics ADD COLUMN trend INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError as error:
+                if "duplicate column" not in str(error):  # the bot or the Hub added it a moment ago
+                    raise
     except BaseException:
         db.close()
         raise
@@ -113,7 +119,7 @@ def view(folder) -> dict:
             counts = dict(db.execute("SELECT state, count(*) FROM posts WHERE topic=? GROUP BY state", (row["id"],)).fetchall())
             published = counts.get("published", 0) + counts.get("uncertain", 0) + counts.get("sending", 0)
             found.append(dict(id=row["id"], kind=row["kind"], title=row["title"], brief=row["brief"], dnas=_names(row), quota=row["quota"],
-                              until=row["until"], state=row["state"], published=published, waiting=counts.get("waiting", 0),
+                              until=row["until"], state=row["state"], trend=row["trend"], published=published, waiting=counts.get("waiting", 0),
                               approved=counts.get("approved", 0), full=published >= row["quota"], expired=bool(row["until"]) and row["until"] < today))
         fields = "id, topic, topic_title, dna, title, text, category, state, auto, created, sent, note"
         posts = [dict(row) for state in ("state IN ('waiting','approved','sending') ORDER BY id", "state NOT IN ('waiting','approved','sending') ORDER BY id DESC LIMIT 20")
@@ -135,7 +141,7 @@ def save_topic(folder, raw, known, key=None) -> int:
     """`known`: the personas there are. Without a key a new topic."""
     if not isinstance(raw, dict) or raw.keys() != {"kind", "title", "brief", "dnas", "quota", "until", "state"}:
         raise ValueError("Dữ liệu chủ đề không hợp lệ.")
-    if raw["kind"] not in KINDS or raw["state"] not in STATES:
+    if raw["kind"] not in KINDS or raw["state"] not in (*STATES, *(("proposed",) if key is not None else ())):
         raise ValueError("Loại hoặc trạng thái chủ đề không hợp lệ.")
     names = raw["dnas"]
     if not isinstance(names, list) or not all(isinstance(name, str) and name in known for name in names):
