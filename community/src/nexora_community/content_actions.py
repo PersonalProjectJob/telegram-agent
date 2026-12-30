@@ -100,12 +100,16 @@ def _open(page, rotation, account, base, post_id, draft, content_id):
     return node, item
 
 
-def _check_owner(item, draft, content_id, authors):
+def _check_owner(item, draft, content_id, authors, operation="edit"):
+    general = draft["action"] == "post" and item.get("postType") == "General"  # its title is the first line
     if (item.get("id") != content_id or item.get("isOwner") is not True
             or not authors.fullmatch(item.get("authorDisplayName") or "")
-            or item.get("content") != draft["text"]):
+            or item.get("content") != (f"{draft['title']}\n\n{draft['text']}" if general else draft["text"])):
         raise ContentActionError("owner_or_content_changed")
-    if draft["action"] == "post":
+    if draft["action"] == "post" and operation == "withdraw":  # the whole post goes, with its pictures
+        if item.get("page") or not general and (item.get("postType") != "Tip" or item.get("title") != draft["title"]):
+            raise ContentActionError("unsupported_or_changed_post")
+    elif draft["action"] == "post":
         if (item.get("postType") != "Tip" or item.get("title") != draft["title"]
                 or not item.get("topicCode") or item.get("images") or item.get("video") or item.get("page")):
             raise ContentActionError("unsupported_or_changed_post")
@@ -215,7 +219,7 @@ def apply_content_action(account, draft, content_id, operation, text) -> None:
             page.set_default_timeout(6500)
             page.route("**/*", lambda route: guard(route))
             node, item = _open(page, rotation, account, base, post_id, draft, content_id)
-            _check_owner(item, draft, content_id, rotation.name_pattern(rotation.authors(account)))
+            _check_owner(item, draft, content_id, rotation.name_pattern(rotation.authors(account)), operation)
             submit = _prepare(page, node, item, is_post, operation, text)
             rotation.guard(10)
             guard.arm(base, item, is_post, operation, text)

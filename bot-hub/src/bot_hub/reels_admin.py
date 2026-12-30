@@ -196,6 +196,7 @@ class ReelsAdmin:
             caption=data.get("caption") if "caption" in data else None,
             hashtags=data.get("hashtags") if "hashtags" in data else None,
             review_note=str(data.get("review_note") or ""),
+            place=data.get("place", "story"),
         )
         return self.get_detail(reel_id)
 

@@ -357,6 +357,14 @@ window.BotReels = (() => {
                 wishBtn)
               : null;
 
+            const placeIn = el('select', { id: 'reel-place' },
+              el('option', { value: 'story' }, 'Story: hiện 24 giờ, không kèm caption'),
+              el('option', { value: 'reel' }, 'Reels: hiện lâu dài, kèm caption'));
+            placeIn.value = detail.place || 'story';
+            const place = detail.status === 'pending_review'
+              ? el('div', { class: 'field' }, el('label', { for: 'reel-place' }, 'Đăng lên'), placeIn)
+              : detail.approved_at ? el('p', { class: 'muted' }, `Đăng lên: ${detail.place === 'story' ? 'Story' : 'Reels'}`) : null;
+
             const actions = [];
             if (isScript) {
               const okBtn = el('button', { type: 'button', class: 'btn primary' }, `Duyệt kịch bản & tạo clip${usd(detail.clip_usd)}`);
@@ -380,6 +388,7 @@ window.BotReels = (() => {
                   title: titleIn.value,
                   caption: capIn.value,
                   hashtags: hashIn.value,
+                  place: placeIn.value,
                   review_note: noteIn.value,
                 })));
               const rejectBtn = el('button', { type: 'button', class: 'btn danger' }, 'Từ chối');
@@ -457,6 +466,7 @@ window.BotReels = (() => {
                     renderAgentPromptBox(el, detail)))),
               isScript ? null : wish,
               el('div', { class: 'modal-form' },
+                place,
                 el('div', { class: 'field' }, el('label', null, 'Tiêu đề (chỉ dùng trong Bot Hub)'), titleIn),
                 el('div', { class: 'field' }, el('label', null, 'Caption đăng lên Nexora'), capIn),
                 el('div', { class: 'field' }, el('label', null, 'Hashtags'), hashIn),

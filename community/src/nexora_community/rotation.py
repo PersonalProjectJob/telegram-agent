@@ -23,6 +23,7 @@ ROOT = prod.BASE / "rotation"
 EVENTS = ROOT / "events.jsonl"
 RUNBOOK = ROOT / "runbook.md"
 PARALLEL = 5
+# "Other" goes out as an ordinary post. The rest are topics of the "Trade tip" form of Nexora.
 TOPICS = ("Technique", "Tools & equipment", "Customer care", "Business", "Health & safety", "Other")
 PROMPT_VERSION = "nexora-live-20261123.2"
 INACTIVE = {"pending", "disabled"}  # the owner's switch for a persona in Bot Hub
@@ -526,7 +527,9 @@ def compose_planned(account, posts, followup, brief, stop):
                 + (f"Yêu cầu bắt buộc của OWNER:\n<yeu_cau>\n{subject['brief']}\n</yeu_cau>\n" if subject["brief"] else "")
                 + ("Mọi con số, ngày tháng, tên và sự kiện phải lấy từ du_kien trong Nguồn, không thêm dữ kiện nào khác. "
                    "Nhắc tự nhiên tên nơi đưa tin của dữ kiện chính, không chèn link. " if subject["facts"] else "")
-                + "title tối đa 120 ký tự, text tối đa 950 ký tự, topic chọn từ: " + ", ".join(TOPICS) + ".")
+                + "title tối đa 120 ký tự, text tối đa 950 ký tự, topic chọn từ: " + ", ".join(TOPICS)
+                + ". Chỉ chọn topic khác Other khi bài dạy một mẹo hay cách làm cụ thể trong nghề nail, bài đó sẽ mang nhãn Trade tip. "
+                "Tin tức, chính sách, thị trường, văn hóa, lời chúc, chuyện chia sẻ và mọi bài còn lại luôn chọn Other, kể cả khi nói về ngành nail.")
         source = dict(du_kien=[dict(noi_dung=fact["text"], nguon=fact["url"]) for fact in subject["facts"]], bai_bi_tu_choi=subject["rejected"])
     raw = agy.call(
         f"DNA {account['dna']}, {account['type']}. Động cơ: {profile['motivation']}. Giọng: {profile['voice']}. "
@@ -645,8 +648,22 @@ def expected_actor(author, account):
         return value[0]
     return None
 
+def ordinary(draft):
+    return draft["action"] == "post" and draft["topic"] == "Other"
+
+def written(draft):
+    """The content that Nexora gets. An ordinary post has no title of its own."""
+    return f"{draft['title']}\n\n{draft['text']}" if ordinary(draft) else draft["text"]
+
 def result_found(page, feed, account, item):
     draft = item["draft"]
+    if ordinary(draft):
+        for post in feed.get_by_role("article").filter(has_text=draft["title"]).all():
+            snapshot = social_snapshot(post)
+            if (snapshot and name_pattern(authors(account)).fullmatch(snapshot["author"])
+                    and " ".join(written(draft).split()) in snapshot["body"]):
+                return snapshot["author"]
+        return None
     if draft["action"] == "post":
         matches = feed.get_by_role("article").filter(
             has=page.get_by_role("heading", name=draft["title"], exact=True))
@@ -702,7 +719,7 @@ def content_write_matches(request, draft, post_id=None):
         data = json.loads(request.post_data or "")
     except ValueError:
         return False
-    if not isinstance(data, dict) or data.get("content") != draft["text"]:
+    if not isinstance(data, dict) or data.get("content") != written(draft):
         return False
     if draft["action"] == "reply":
         return conversation.uuid_text(data.get("parentCommentId")) == draft["reply"]["comment_id"]
@@ -735,7 +752,7 @@ class NotSent(RuntimeError):
     """The form refused the post before anything left the browser."""
 
 def form_problem(page):
-    alerts = page.get_by_role("dialog", name="Trade tip").get_by_role("alert").all_inner_texts()
+    alerts = page.get_by_role("dialog", name=re.compile("^(Trade tip|Create post)$")).get_by_role("alert").all_inner_texts()
     return "; ".join(dict.fromkeys(" ".join(text.split()) for text in alerts if text.strip()))
 
 def submit_content(page, submit, draft, post_id=None):
@@ -829,12 +846,12 @@ def attach_images(dialog, draft):
     if not files:
         return  # claim refuses it
     dialog.locator('input[type="file"][accept*="image/"]').set_input_files(files)
-    dialog.locator('img[alt="Selected photo"][src^="https://"]').nth(len(files) - 1).wait_for(state="attached", timeout=45000)
-    if dialog.get_by_role("button", name="Remove photo", exact=True).count() != len(files):
+    dialog.locator('img:is([alt="Selected photo"],[alt^="Photo "])[src^="https://"]').nth(len(files) - 1).wait_for(state="attached", timeout=45000)
+    if dialog.get_by_role("button", name=re.compile(r"^Remove photo( \d+)?$")).count() != len(files):
         raise RuntimeError("Nexora không nhận đủ hình của bài")
     # "I own these photos or have permission to share them." The owner agreed to this on 2026-12-30 for pictures the bot
     # made itself, and no others get here: image_path takes only names given by images.py.
-    rights = dialog.locator('input[type="checkbox"][name="imageRightsConfirmed"]')
+    rights = dialog.get_by_role("checkbox", name=re.compile("^I own these photos"))
     rights.check(timeout=5000)
     if not rights.is_checked():
         raise RuntimeError("Chưa xác nhận được quyền dùng hình trên Nexora")
@@ -865,8 +882,11 @@ def publish(path, state, account, browser=None, recent=None):
         if action == "post":
             page.get_by_role("region", name="Create post").get_by_role(
                 "button", name="What would you like to share?", exact=True).click(timeout=5000)
-            page.get_by_role("dialog", name="Create post", exact=True).get_by_role(
-                "button", name="Open more post options", exact=True).click(timeout=5000)
+            dialog = page.get_by_role("dialog", name="Create post", exact=True)
+        if ordinary(draft):
+            dialog.locator("textarea").first.fill(written(draft), timeout=5000)
+        elif action == "post":
+            dialog.get_by_role("button", name="Open more post options", exact=True).click(timeout=5000)
             page.get_by_role("dialog", name="Add to your post", exact=True).get_by_role(
                 "button", name="Tips").click(timeout=5000)
             dialog = page.get_by_role("dialog", name="Trade tip")
@@ -876,6 +896,7 @@ def publish(path, state, account, browser=None, recent=None):
             topic.get_by_role("option", name=draft["topic"], exact=True).wait_for(
                 state="attached", timeout=7000)
             topic.select_option(label=draft["topic"])
+        if action == "post":
             attach_images(dialog, draft)
             submit = dialog.get_by_role("button", name="Post", exact=True)
         else:
@@ -932,7 +953,7 @@ def publish(path, state, account, browser=None, recent=None):
             transition(path, state, account, "publish_error", str(error)[:220])
             return
         if action == "post":
-            feed.get_by_role("heading", name=draft["title"], exact=True).wait_for(timeout=15000)
+            feed.get_by_role("article").filter(has_text=draft["title"]).first.wait_for(timeout=15000)
         elif action == "comment":
             target.get_by_text(draft["text"], exact=True).first.wait_for(timeout=10000)
         else:

@@ -130,7 +130,7 @@ const TopicsTab = (() => {
     return el('article', { class: 'persona-card', 'data-post': String(post.id) },
       el('div', { class: 'persona-top' },
         el('div', null,
-          el('div', { class: 'persona-title' }, el('strong', null, post.title), badge(POST[post.state])),
+          el('div', { class: 'persona-title' }, el('strong', null, post.title), badge(POST[post.state]), el('span', { class: 'muted' }, post.category === 'Other' ? 'Bài thường' : 'Trade tip')),
           el('div', { class: 'persona-meta' }, el('span', null, post.dna), el('span', null, `Chủ đề: ${post.topic_title}`),
             el('span', null, when(new Date((post.sent || post.created) * 1000).toISOString())))),
         open || post.state === 'failed' ? el('div', { class: 'persona-actions' },
