@@ -259,6 +259,17 @@ const TopicsTab = (() => {
     return form;
   }
 
+  function editImageStyle() {
+    const style = data.image_style;
+    const text = el('textarea', { rows: '16', maxlength: String(style.longest), spellcheck: 'false' });
+    text.value = style.text;
+    dialogOf('Style hình minh họa', [
+      field('tp-image-style', 'Hướng dẫn cho Agent (Markdown)', text, 'Áp dụng cho hình vẽ sau khi lưu. Muốn đổi hình đã có, bấm Tạo lại hình ở bài đó. Phong cách riêng của từng DNA sửa ở tab Personas.'),
+      el('p', { class: 'muted' }, 'Luôn giữ, dù hướng dẫn ghi gì: 1 đến 4 hình mỗi bài; tin tức và sự kiện có thật chỉ dùng tranh vẽ; không người thật, chữ, số, logo, cờ, cảnh bạo lực.'),
+      el('div', null, button('Nạp lại bản mặc định', () => { text.value = style.default; })),
+    ], [['Lưu', 'primary', () => send('image-style', 'PUT', { text: text.value }, 'Đã lưu style hình.')]]);
+  }
+
   function trendCard(trend) {
     return el('article', { class: 'persona-card', 'data-trend': String(trend.id) },
       el('div', { class: 'persona-top' },
@@ -389,7 +400,10 @@ const TopicsTab = (() => {
     if (!running && awaited(data)) follow(null);
     $('tab-panel').replaceChildren(
       panel('Cách duyệt và nhịp đăng', 'tp-settings', settingsForm()),
-      panel(`Bài chờ duyệt (${waiting})`, 'tp-posts', open.length ? el('div', { class: 'persona-list' }, open.map(postCard)) : el('p', { class: 'muted' }, 'Chưa có bài nào đang chờ.')),
+      el('section', { class: 'card panel', 'data-key': 'tp-posts' },
+        el('div', { class: 'panel-head' }, el('h3', null, `Bài chờ duyệt (${waiting})`),
+          el('div', { class: 'toolbar' }, button('Style hình', editImageStyle))),
+        el('div', { class: 'c' }, open.length ? el('div', { class: 'persona-list' }, open.map(postCard)) : el('p', { class: 'muted' }, 'Chưa có bài nào đang chờ.'))),
       el('section', { class: 'card panel' },
         el('div', { class: 'panel-head' }, el('h3', null, `Chủ đề (${shown.length})`),
           el('div', { class: 'toolbar' }, filter, button('+ Thêm chủ đề', () => editTopic(null), 'primary'))),

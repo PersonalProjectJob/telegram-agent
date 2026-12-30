@@ -794,6 +794,7 @@ function openPersonaDialog(persona = null) {
   $('pf-motivation').value = persona?.profile?.motivation || '';
   $('pf-voice').value = persona?.profile?.voice || '';
   $('pf-skip').value = persona?.profile?.when_to_skip || '';
+  $('pf-image-style').value = persona?.profile?.image_style || '';
   $('persona-error').textContent = '';
   $('persona-dialog').showModal();
   $('pf-dna').focus();
@@ -865,7 +866,8 @@ async function loadPersonasTab() {
         el('div', { class: 'persona-profile' },
           el('span', null, el('b', null, 'Động cơ: '), acc.profile?.motivation || '—'),
           el('span', null, el('b', null, 'Giọng viết: '), acc.profile?.voice || '—'),
-          el('span', null, el('b', null, 'Bỏ lượt: '), acc.profile?.when_to_skip || '—')));
+          el('span', null, el('b', null, 'Bỏ lượt: '), acc.profile?.when_to_skip || '—'),
+          el('span', null, el('b', null, 'Hình: '), acc.profile?.image_style || 'Theo style chung')));
     });
 
     host.replaceChildren(
@@ -1973,6 +1975,7 @@ $('persona-form').addEventListener('submit', async (event) => {
       motivation: $('pf-motivation').value.trim(),
       voice: $('pf-voice').value.trim(),
       when_to_skip: $('pf-skip').value.trim(),
+      image_style: $('pf-image-style').value.trim(),
     },
   };
   try {

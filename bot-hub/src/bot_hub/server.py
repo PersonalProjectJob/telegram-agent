@@ -910,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("community:decision", "decision.md", True,
                         f"Agent điều phối {'bật' if result['enabled'] else 'tắt'}, hướng dẫn {len(result['text'])} ký tự")
             return self._json(200, result)
-        found = re.fullmatch(r"/api/community/(topics|topic-settings|topic-posts|trends|trend-settings)(?:/([1-9][0-9]{0,8}))?", path)
+        found = re.fullmatch(r"/api/community/(topics|topic-settings|topic-posts|trends|trend-settings|image-style)(?:/([1-9][0-9]{0,8}))?", path)
         if found:
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
