@@ -83,7 +83,7 @@ class Hub:
             if mgmt.deals and mgmt.deals.data_dir and bot_id == mgmt.deals.bot_id:
                 caps.extend(["deals_batches", "deals_config"])
             if mgmt.community and mgmt.community.roster_path and bot_id == mgmt.community.bot_id:
-                caps.extend(["community_roster", "community_runtime"])
+                caps.extend(["community_roster", "community_runtime", "community_reels"])
         return caps
 
     def manageable_timers(self) -> list[dict]:

@@ -14,6 +14,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from agentfleet_common import decision, topics, trends
+from agentfleet_common.reels_store import ReelStore, ReelStoreError
 
 from .timeutil import iso
 
@@ -24,6 +25,7 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
 TYPES = ("Business", "Personal")
 ACTIVATIONS = ("verified_on_prod", "pilot", "pending", "disabled")
 DISCLOSURES = ("verified_in_profile_or_page", "needs_recheck", "pending")
+REEL_PROVIDERS = ("veo", "kling", "seedance", "mock")
 RUNTIME_DEFAULTS = {
     "parallel": 5,
     "post_cooldown_minutes": 60,
@@ -36,6 +38,11 @@ RUNTIME_DEFAULTS = {
         "7accba8f-23e2-43ff-aa20-19c766f5db10": "Cần mua số lượng lớn iPad, iMac, máy tính và iPhone cũ",
         "d82a70a0-439c-4a8d-8e11-a28a29393d14": "Ra mắt NEXORA Community",
     },
+    "reel_enabled": False,
+    "reel_max_pending": 5,
+    "reel_max_per_day": 2,
+    "reel_storage_limit_mb": 5120,
+    "reel_video_provider": "veo",
 }
 RUNTIME_BOUNDS = {
     "parallel": (1, 10),
@@ -43,6 +50,9 @@ RUNTIME_BOUNDS = {
     "reply_cooldown_minutes": (5, 1440),
     "activity_lookback_hours": (1, 168),
     "feed_pages": (1, 12),
+    "reel_max_pending": (1, 20),
+    "reel_max_per_day": (1, 10),
+    "reel_storage_limit_mb": (512, 51200),
 }
 MAX_BACKUPS = 20
 TAIL_BYTES = 256 * 1024
@@ -415,6 +425,11 @@ class CommunityAdmin:
             "agy_model": RUNTIME_DEFAULTS["agy_model"],
             "priority_dnas": list(RUNTIME_DEFAULTS["priority_dnas"]),
             "comment_disabled_posts": dict(RUNTIME_DEFAULTS["comment_disabled_posts"]),
+            "reel_enabled": RUNTIME_DEFAULTS["reel_enabled"],
+            "reel_max_pending": RUNTIME_DEFAULTS["reel_max_pending"],
+            "reel_max_per_day": RUNTIME_DEFAULTS["reel_max_per_day"],
+            "reel_storage_limit_mb": RUNTIME_DEFAULTS["reel_storage_limit_mb"],
+            "reel_video_provider": RUNTIME_DEFAULTS["reel_video_provider"],
         }
         has_override = self.runtime_config_path.is_file()
         if has_override:
@@ -440,6 +455,11 @@ class CommunityAdmin:
                         except ValueError:
                             continue
                     cfg["comment_disabled_posts"] = cleaned
+                if isinstance(raw.get("reel_enabled"), bool):
+                    cfg["reel_enabled"] = raw["reel_enabled"]
+                provider = raw.get("reel_video_provider")
+                if isinstance(provider, str) and provider.strip() in REEL_PROVIDERS:
+                    cfg["reel_video_provider"] = provider.strip()
         try:
             dnas = [str(a.get("dna")) for a in self._load_roster().get("accounts", []) if a.get("dna")]
         except ValueError:
@@ -448,6 +468,7 @@ class CommunityAdmin:
             "config": cfg,
             "defaults": RUNTIME_DEFAULTS,
             "bounds": {k: {"min": lo, "max": hi} for k, (lo, hi) in RUNTIME_BOUNDS.items()},
+            "reel_providers": list(REEL_PROVIDERS),
             "has_override": has_override,
             "dnas": dnas,
         }
@@ -455,16 +476,17 @@ class CommunityAdmin:
     def save_runtime_config(self, payload: object) -> dict:
         if not isinstance(payload, dict):
             raise ValueError("Dữ liệu cài đặt hoạt động không hợp lệ.")
+        existing_cfg = self.get_runtime_config()["config"]
         clean: dict = {}
         for key, (low, high) in RUNTIME_BOUNDS.items():
             if key not in payload:
-                clean[key] = RUNTIME_DEFAULTS[key]
+                clean[key] = existing_cfg[key] if key.startswith("reel_") else RUNTIME_DEFAULTS[key]
                 continue
             val = payload[key]
             if type(val) is not int or not low <= val <= high:
                 raise ValueError(f"{key} phải là số nguyên từ {low} đến {high}.")
             clean[key] = val
-        model = payload.get("agy_model", self.get_runtime_config()["config"]["agy_model"])  # chosen in AI & Provider
+        model = payload.get("agy_model", existing_cfg["agy_model"])  # chosen in AI & Provider
         if not isinstance(model, str) or not MODEL_RE.fullmatch(model.strip()):
             raise ValueError("agy_model không hợp lệ (chỉ chữ, số và . _ : / -).")
         clean["agy_model"] = model.strip()
@@ -491,6 +513,21 @@ class CommunityAdmin:
             disabled[uid] = _clean_line(label, "Ghi chú bài chặn", 200)
         clean["comment_disabled_posts"] = disabled
 
+        if "reel_enabled" in payload:
+            if not isinstance(payload["reel_enabled"], bool):
+                raise ValueError("reel_enabled phải là boolean.")
+            clean["reel_enabled"] = payload["reel_enabled"]
+        else:
+            clean["reel_enabled"] = existing_cfg["reel_enabled"]
+
+        if "reel_video_provider" in payload:
+            provider = payload["reel_video_provider"]
+            if not isinstance(provider, str) or provider.strip() not in REEL_PROVIDERS:
+                raise ValueError(f"reel_video_provider phải thuộc: {', '.join(REEL_PROVIDERS)}.")
+            clean["reel_video_provider"] = provider.strip()
+        else:
+            clean["reel_video_provider"] = existing_cfg["reel_video_provider"]
+
         _atomic_write(self.runtime_config_path, clean)
         return self.get_runtime_config()
 
@@ -505,9 +542,19 @@ class CommunityAdmin:
         decision.save(self.runtime_config_path.parent, payload["text"], payload["enabled"])
         return self.get_decision()
 
+    def _video_topic_counts(self, folder: Path) -> dict[int, dict[str, int]]:
+        reels_db = folder / "reels" / "reels.sqlite3"
+        if not reels_db.is_file():
+            return {}
+        try:
+            return ReelStore(folder / "reels").topic_counts()
+        except (OSError, ReelStoreError):
+            return {}
+
     def get_topics(self) -> dict:
         folder = self.runtime_config_path.parent
-        return dict(topics.view(folder), trending=trends.view(folder), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
+        video_counts = self._video_topic_counts(folder)
+        return dict(topics.view(folder, video_counts=video_counts), trending=trends.view(folder), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
                     limits=dict(title=topics.TITLE, brief=topics.BRIEF, note=topics.NOTE, post_title=topics.POST_TITLE, post_text=topics.POST_TEXT))
 
     def _dnas(self) -> list[str]:
@@ -543,6 +590,11 @@ class CommunityAdmin:
             if trends.refuse(folder, key):
                 return "Từ chối chủ đề gợi ý"
             topics.delete_topic(folder, key)
+            if (folder / "reels" / "reels.sqlite3").is_file():
+                try:
+                    ReelStore(folder / "reels").cancel_by_topic(key, "Chủ đề đã bị xóa")
+                except (OSError, ReelStoreError):
+                    pass
             return "Xóa chủ đề"
         if part == "topic-posts" and method == "PUT" and key is not None:
             return "Duyệt bài" if topics.decide(folder, key, payload) == "approved" else "Từ chối bài"

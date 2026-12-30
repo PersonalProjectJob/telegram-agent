@@ -16,6 +16,7 @@ const TAB_LABELS = {
   schedule: 'Lịch chạy',
   personas: 'Personas',
   topics: 'Chủ đề và yêu cầu',
+  reels: 'Reels',
   community_runtime: 'Cài đặt hoạt động',
 };
 const ACTIVATIONS = { verified_on_prod: 'Đang hoạt động', pilot: 'Thử nghiệm', pending: 'Chờ bật, không đăng', disabled: 'Đã tắt, không đăng' };
@@ -161,6 +162,7 @@ function availableTabs(bot) {
   if (caps.has('schedule')) tabs.push('schedule');
   if (caps.has('community_roster')) tabs.push('personas');
   if (caps.has('community_runtime')) tabs.push('topics');
+  if (caps.has('community_reels')) tabs.push('reels');
   if (caps.has('community_runtime')) tabs.push('community_runtime');
   return tabs;
 }
@@ -1116,6 +1118,29 @@ async function loadCommunityRuntimeTab() {
       }),
       el('span', { class: 'hint' }, `Mặc định: ${d[key]} (${b[key].min}–${b[key].max})`)));
 
+    const reelNumFields = [
+      ['reel_max_pending', 'Tối đa Reel chờ duyệt'],
+      ['reel_max_per_day', 'Tối đa Reel tạo/ngày'],
+      ['reel_storage_limit_mb', 'Giới hạn lưu trữ reels/ (MB)'],
+    ].map(([key, label]) => el('div', { class: 'field' },
+      el('label', { for: `rt-${key}` }, label),
+      el('input', {
+        id: `rt-${key}`,
+        name: key,
+        type: 'number',
+        min: String(b[key].min),
+        max: String(b[key].max),
+        value: String(cfg[key]),
+        required: 'true',
+      }),
+      el('span', { class: 'hint' }, `Mặc định: ${d[key]} (${b[key].min}–${b[key].max})`)));
+
+    const reelEnabledBox = el('input', { type: 'checkbox', name: 'reel_enabled', id: 'rt-reel-enabled' });
+    reelEnabledBox.checked = Boolean(cfg.reel_enabled);
+    const reelProviderSel = el('select', { id: 'rt-reel-provider', name: 'reel_video_provider' },
+      (rt.reel_providers || ['veo', 'kling', 'seedance', 'mock']).map((p) =>
+        el('option', { value: p, selected: cfg.reel_video_provider === p ? 'true' : null }, p)));
+
     const dnaChoices = [...new Set([...(rt.dnas || []), ...(cfg.priority_dnas || [])])];
     const priorityChecks = dnaChoices.map((dna) => el('label', { class: 'check-item' },
       el('input', { type: 'checkbox', name: 'priority_dna', value: dna, checked: cfg.priority_dnas.includes(dna) ? 'true' : null }),
@@ -1161,6 +1186,15 @@ async function loadCommunityRuntimeTab() {
           el('label', null, 'Bài chặn comment/Reply (UUID)'),
           addBlockedBtn),
         blockedWrap),
+      el('div', { class: 'field' },
+        el('label', null, 'Tạo bản nháp Reel (Video theo chủ đề đã duyệt ở tab Chủ đề và yêu cầu)'),
+        el('label', { class: 'check-item' }, reelEnabledBox, 'Bật tự động tạo bản nháp Reel (dừng chờ duyệt ở tab Reels)'),
+        el('div', { class: 'form-grid' },
+          el('div', { class: 'field' },
+            el('label', { for: 'rt-reel-provider' }, 'Provider tạo video'),
+            reelProviderSel,
+            el('span', { class: 'hint' }, 'Mặc định: veo (Google Veo).')),
+          ...reelNumFields)),
       el('div', { class: 'dialog-actions' },
         resetRtBtn,
         el('button', { type: 'submit', class: 'btn primary' }, 'Lưu cài đặt')));
@@ -1181,6 +1215,11 @@ async function loadCommunityRuntimeTab() {
         feed_pages: Number(rtForm.elements.feed_pages.value),
         priority_dnas: [...rtForm.querySelectorAll('input[name="priority_dna"]:checked')].map((n) => n.value),
         comment_disabled_posts: disabled,
+        reel_enabled: Boolean(reelEnabledBox.checked),
+        reel_video_provider: reelProviderSel.value,
+        reel_max_pending: Number(rtForm.elements.reel_max_pending.value),
+        reel_max_per_day: Number(rtForm.elements.reel_max_per_day.value),
+        reel_storage_limit_mb: Number(rtForm.elements.reel_storage_limit_mb.value),
       };
       try {
         await apiJson('/api/community/runtime', { method: 'PUT', body: JSON.stringify(payload) });
@@ -1239,6 +1278,11 @@ async function loadCommunityRuntimeTab() {
   }
 }
 
+function openBotTab(tabName) {
+  if (!detail || !availableTabs(detail).includes(tabName)) return;
+  switchTab(tabName);
+}
+
 function loadActiveTab(bot) {
   if (!bot) return;
   if (state.tab === 'logs') loadLogsTab(bot.id);
@@ -1247,7 +1291,15 @@ function loadActiveTab(bot) {
   else if (state.tab === 'schedule') loadBotScheduleTab(bot.id, bot.unit);
   else if (state.tab === 'personas') loadPersonasTab();
   else if (state.tab === 'topics') TopicsTab.load();
-  else if (state.tab === 'community_runtime') loadCommunityRuntimeTab();
+  else if (state.tab === 'reels' && window.BotReels) {
+    window.BotReels.load($('tab-panel'), {
+      el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes,
+      openVideoTopics: () => {
+        if (typeof TopicsTab !== 'undefined' && TopicsTab.setKind) TopicsTab.setKind('video');
+        openBotTab('topics');
+      },
+    });
+  } else if (state.tab === 'community_runtime') loadCommunityRuntimeTab();
 }
 
 function meterNode(percent, label) {

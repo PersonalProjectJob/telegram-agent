@@ -48,3 +48,7 @@ def activity_dir() -> Path:
 
 def runtime_config_path() -> Path:
     return _env_path("NEXORA_COMMUNITY_RUNTIME_CONFIG", prod_dir() / "runtime-config.json")
+
+
+def reels_dir() -> Path:
+    return _env_path("NEXORA_COMMUNITY_REELS_DIR", prod_dir() / "reels")

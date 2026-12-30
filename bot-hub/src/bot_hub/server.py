@@ -25,6 +25,7 @@ from .local_costs import LocalCosts, folders
 from .config import Config, ConfigError, is_loopback, parse_bind
 from .deals_admin import DealsAdmin
 from .hub import Hub
+from .reels_admin import ReelsAdmin, ReelStoreError, parse_byte_range
 
 log = logging.getLogger("bot_hub")
 
@@ -34,6 +35,8 @@ ASSETS = {
     "/static/agents.js": ("agents.js", "text/javascript; charset=utf-8"),
     "/static/models.js": ("models.js", "text/javascript; charset=utf-8"),
     "/static/topics.js": ("topics.js", "text/javascript; charset=utf-8"),
+    "/static/reels.js": ("reels.js", "text/javascript; charset=utf-8"),
+    "/static/reels.css": ("reels.css", "text/css; charset=utf-8"),
     "/static/logins.js": ("logins.js", "text/javascript; charset=utf-8"),
     "/static/ai.js": ("ai.js", "text/javascript; charset=utf-8"),
     "/static/ai.css": ("ai.css", "text/css; charset=utf-8"),
@@ -59,6 +62,7 @@ SECURITY_HEADERS = (
 )
 COOKIE = "bothub_session"
 MAX_BODY = 65536
+STREAM_CHUNK = 64 * 1024
 MAX_CONNECTIONS = 64
 CONNECTION_SECONDS = 30  # for a whole connection, however slowly it sends
 SEARCH = {"trends": "nexora-community-trends-now.service", "research": "nexora-community-research.service"}
@@ -94,6 +98,7 @@ class HubServer(ThreadingHTTPServer):
         self.content_actions = ContentActions(config.demo)
         self.deals_admin: DealsAdmin | None = None
         self.community_admin: CommunityAdmin | None = None
+        self.reels_admin: ReelsAdmin | None = None
         self.audit_log: admin_ops.AuditLog | None = None
         mgmt = config.management
         if mgmt.enabled and mgmt.audit_log_path:
@@ -109,6 +114,7 @@ class HubServer(ThreadingHTTPServer):
                 bot_id=mgmt.community.bot_id,
                 runtime_config_path=mgmt.community.runtime_config_path,
             )
+            self.reels_admin = ReelsAdmin(self.community_admin.runtime_config_path.parent, demo=config.demo)
         self.logins: CommunityLogins | None = None
         if self.community_admin and self.community_admin.sessions_dir:
             if config.demo:
@@ -193,6 +199,46 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _send_file(self, path: Path, content_type: str, *, allow_range: bool = False) -> None:
+        if path.is_symlink() or not path.is_file():
+            return self._error(404, "Không tìm thấy tệp.")
+        total = path.stat().st_size
+        extra: list[tuple[str, str]] = [("Accept-Ranges", "bytes")] if allow_range else []
+        start, end = 0, total - 1
+        code = 200
+        if allow_range and self.headers.get("Range"):
+            parsed = parse_byte_range(self.headers.get("Range"), total)
+            if parsed == "invalid":
+                self.send_response(416)
+                for name, value in SECURITY_HEADERS + (("Content-Range", f"bytes */{total}"),):
+                    self.send_header(name, value)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if isinstance(parsed, tuple):
+                start, end = parsed
+                code = 206
+                extra.append(("Content-Range", f"bytes {start}-{end}/{total}"))
+        length = max(0, end - start + 1) if total > 0 else 0
+        self.send_response(code)
+        for name, value in SECURITY_HEADERS + tuple(extra):
+            self.send_header(name, value)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        if self.command == "HEAD" or length == 0:
+            return
+        remaining = length
+        with path.open("rb") as handle:
+            if start:
+                handle.seek(start)
+            while remaining > 0:
+                chunk = handle.read(min(STREAM_CHUNK, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
     def _json(self, code: int, payload: object, extra=()) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send(code, body, "application/json; charset=utf-8", extra)
@@ -266,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
             return bool(self.server.logins) and self.server.logins.saved(data.get("accounts"))
         if path == "/api/agents/connect":
             return bool(self.server.agents) and self.server.agents.connected(data.get("vendor"))
+        if path.startswith("/api/community/reels"):
+            return True
         return method in ("PUT", "DELETE") or path.endswith("/reset") or path in (
             "/api/community/content", "/api/community/login/forget", "/api/agents/logout", "/api/agents/cap", "/api/models/save",
             "/api/models/restore", "/api/ai/assignments", "/api/ai/rollback")
@@ -481,6 +529,50 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.server.community_admin.get_topics())
             except (OSError, sqlite3.Error):
                 return self._error(503, "Chưa đọc được sổ chủ đề. Hãy thử lại.")
+        if url.path == "/api/community/reels":
+            if self.server.reels_admin is None:
+                return self._error(404, "Quản trị Reels chưa được cấu hình.")
+            qs = parse_qs(url.query)
+            status_f = (qs.get("status") or [""])[0].strip() or None
+            dna_f = (qs.get("dna") or [""])[0].strip() or None
+            q_f = (qs.get("q") or [""])[0].strip() or None
+            raw_limit = (qs.get("limit") or ["50"])[0]
+            try:
+                limit_n = int(raw_limit)
+            except ValueError:
+                limit_n = 50
+            try:
+                data = self.server.reels_admin.list_reels(status=status_f, dna=dna_f, query=q_f, limit=limit_n)
+                return self._json(200, data)
+            except ReelStoreError as error:
+                return self._error(error.status, str(error))
+        if url.path == "/api/community/reels/qc-rules":
+            if self.server.reels_admin is None:
+                return self._error(404, "Quản trị Reels chưa được cấu hình.")
+            return self._json(200, self.server.reels_admin.get_qc_rules())
+        if url.path.startswith("/api/community/reels/"):
+            if self.server.reels_admin is None:
+                return self._error(404, "Quản trị Reels chưa được cấu hình.")
+            rest = url.path.removeprefix("/api/community/reels/")
+            parts = [unquote(p) for p in rest.split("/") if p]
+            try:
+                if len(parts) == 1:
+                    return self._json(200, self.server.reels_admin.get_detail(parts[0]))
+                if len(parts) == 2 and parts[1] in ("video", "poster", "proof"):
+                    resolved = self.server.reels_admin.resolve_media(parts[0], parts[1])
+                    if resolved is None:
+                        return self._error(404, "Không tìm thấy tệp phương tiện.")
+                    path, ctype = resolved
+                    return self._send_file(path, ctype, allow_range=(parts[1] == "video"))
+                if len(parts) == 3 and parts[1] == "error-screenshot":
+                    resolved = self.server.reels_admin.resolve_media(parts[0], "error_screenshot", filename=parts[2])
+                    if resolved is None:
+                        return self._error(404, "Không tìm thấy ảnh lỗi.")
+                    path, ctype = resolved
+                    return self._send_file(path, ctype)
+                return self._error(404, "Không tìm thấy.")
+            except ReelStoreError as error:
+                return self._error(error.status, str(error))
         if url.path == "/api/community/actions/logs":
             mgmt = hub.config.management
             if not (mgmt.enabled and mgmt.community):
@@ -836,6 +928,56 @@ class Handler(BaseHTTPRequestHandler):
                 if name == "trends" and started:  # the search itself may need a moment to say so
                     result["trending"]["running"] = True
             return self._json(200, result)
+        if path == "/api/community/reels/qc-rules" and method == "PUT":
+            if self.server.reels_admin is None:
+                return self._error(404, "Quản trị Reels chưa được cấu hình.")
+            try:
+                result = self.server.reels_admin.save_qc_rules(payload)
+                self._audit("reel:qc_rules", "reel-qc.md", True, f"Lưu tiêu chuẩn tạo Reel ({len(result['text'])} ký tự)")
+                return self._json(200, result)
+            except (ValueError, OSError) as error:
+                self._audit("reel:qc_rules", "reel-qc.md", False, str(error) if isinstance(error, ValueError) else "Lỗi ghi file")
+                return self._error(400 if isinstance(error, ValueError) else 503,
+                                   str(error) if isinstance(error, ValueError) else "Máy chủ chưa lưu được. Hãy thử lại.")
+        if path.startswith("/api/community/reels/"):
+            if self.server.reels_admin is None:
+                return self._error(404, "Quản trị Reels chưa được cấu hình.")
+            rest = path.removeprefix("/api/community/reels/")
+            parts = [unquote(p) for p in rest.split("/") if p]
+            if not parts:
+                return self._error(404, "Không tìm thấy.")
+            reel_id = parts[0]
+            try:
+                if method == "DELETE" and len(parts) == 1:
+                    result = self.server.reels_admin.delete_reel(reel_id, payload)
+                    self._audit("reel:delete", reel_id, True, "Xoá bản nháp Reel")
+                    return self._json(200, result)
+                if method == "POST" and len(parts) == 2:
+                    action = parts[1]
+                    if action == "approve":
+                        result = self.server.reels_admin.approve(reel_id, payload)
+                        self._audit("reel:approve", reel_id, True, f"Duyệt Reel (rev {result['revision']})")
+                        return self._json(200, result)
+                    if action == "reject":
+                        result = self.server.reels_admin.reject(reel_id, payload)
+                        self._audit("reel:reject", reel_id, True, "Từ chối Reel")
+                        return self._json(200, result)
+                    if action in ("cancel", "cancel-approval"):
+                        result = self.server.reels_admin.cancel_approval(reel_id, payload)
+                        self._audit("reel:cancel", reel_id, True, "Huỷ duyệt Reel")
+                        return self._json(200, result)
+                    if action == "retry":
+                        result = self.server.reels_admin.retry(reel_id, payload)
+                        self._audit("reel:retry", reel_id, True, "Đưa Reel vào hàng chờ thử lại")
+                        return self._json(200, result)
+                    if action == "reconcile":
+                        result = self.server.reels_admin.reconcile(reel_id, payload)
+                        self._audit("reel:reconcile", reel_id, True, f"Đối chiếu Reel -> {result['status']}")
+                        return self._json(200, result)
+                return self._error(405, "Không hỗ trợ đường dẫn hoặc phương thức này.")
+            except ReelStoreError as error:
+                self._audit("reel:action", reel_id, False, str(error))
+                return self._error(error.status, str(error))
         if path == "/api/community/runtime" and method == "PUT":
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
