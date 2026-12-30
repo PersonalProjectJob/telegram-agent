@@ -16,6 +16,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from agentfleet_common import spend
+
 from .agent_accounts import AccountError, AgentAccounts
 from .deals_admin import _atomic_write_json, _read_json
 from .systemd import parse_show, run_systemctl
@@ -27,14 +29,17 @@ EFFORT = re.compile(r"[a-z]{0,10}")
 LEVELS = ["low", "medium", "high", "xhigh", "max"]
 FIXED = re.compile(r"-(?:low|medium|high|xhigh|max)$")  # an agy id that carries its level; agy refuses a second one
 TASKS = {
-    "deals.research": ("Tìm Grand Opening", "Nexora Deals", ("codex", "claude", "agy", "deepseek"),
+    "deals.research": ("Tìm Grand Opening", "Nexora Deals", ("codex", "claude", "agy", "deepseek", "gemini"),
                        "Model tìm trang web về cửa hàng sắp khai trương tại Mỹ và trích dẫn nguồn. Bot tự mở lại từng trang "
                        "để kiểm tra. Model chính lỗi hoặc hết hạn mức thì chuyển sang dự phòng."),
-    "community.draft": ("Soạn nội dung", "Nexora Community", ("codex", "claude", "agy", "deepseek"),
+    "community.plan": ("Điều phối", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
+                       "Đọc hướng dẫn điều phối và chọn DNA nào làm gì, với bài nào, theo góc nhìn nào. Chỉ chạy khi đã bật Agent "
+                       "điều phối trong Cài đặt hoạt động của Community. Chưa chọn thì dùng model của Soạn nội dung."),
+    "community.draft": ("Soạn nội dung", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
                         "Viết bình luận, câu trả lời và bài chia sẻ theo từng persona. Nội dung luồng được gửi tới hãng bạn chọn."),
-    "community.review": ("Duyệt nội dung", "Nexora Community", ("codex", "claude", "agy", "deepseek"),
+    "community.review": ("Duyệt nội dung", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
                          "Kiểm tra bản nháp trước khi đăng. Bản nháp chưa được duyệt thì không đăng."),
-    "community.similarity": ("Kiểm tra trùng ý", "Nexora Community", ("codex", "claude", "agy", "deepseek"),
+    "community.similarity": ("Kiểm tra trùng ý", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
                              "So các bản nháp với nhau và với luồng để tìm ý trùng."),
 }
 # DeepSeek searches the web with this model alone; the others answer HTTP 400.
@@ -42,7 +47,7 @@ ONLY = {"deals.research": {"deepseek": ["deepseek-flash"]}}
 # Claude Code has no list command. Its aliases always mean the newest model.
 CLAUDE = [dict(id="opus", efforts=LEVELS), dict(id="sonnet", efforts=LEVELS), dict(id="haiku", efforts=[]),
           dict(id="fable", efforts=LEVELS)]
-REASONS = {"quota": "Hết hạn mức", "auth": "Chưa đăng nhập hoặc phiên đã hết hạn", "timeout": "Quá thời gian chờ",
+REASONS = {"cap": "Đã chạm trần chi phí tháng của khóa này", "quota": "Hết hạn mức", "auth": "Chưa đăng nhập hoặc phiên đã hết hạn", "timeout": "Quá thời gian chờ", "busy": "Hãng đang quá tải, thử lại sau",
            "not_installed": "Máy chủ chưa cài CLI của hãng này", "bad_answer": "Trả lời sai định dạng",
            "cli_failure": "Hãng từ chối hoặc CLI bị lỗi"}
 FAILED = "Chưa chạy thử được. Hãy thử lại."
@@ -73,6 +78,14 @@ def deepseek_models(key: str) -> list[dict]:
         return [dict(id=row["id"], efforts=[]) for row in rows if MODEL.fullmatch(row["id"])]
     finally:
         connection.close()
+
+
+def gemini_models(data: dict) -> list[dict]:
+    """The text models among those of a Google AI Studio key. Every one that thinks takes these three levels."""
+    rows = [(row["name"].removeprefix("models/"), row) for row in data["models"]]
+    return [dict(id=name, efforts=LEVELS[:3] if row.get("thinking") else []) for name, row in rows
+            if name.startswith("gemini-") and spend.rates(name, time.time()) and MODEL.fullmatch(name) and "generateContent" in row.get("supportedGenerationMethods", [])
+            and not re.search(r"image|tts|audio|live|embedding|robotics|computer|omni", name)]
 
 
 def unit_command(unit: str) -> tuple[list[str], dict]:
@@ -119,6 +132,8 @@ class BotModels:
                 raise AccountError(400, "Hãng, model hoặc mức suy luận không hợp lệ.")
             if item["model"] not in ONLY.get(task, {}).get(item["vendor"], [item["model"]]):
                 raise AccountError(400, f"{item['model']} không tìm được web nên không dùng được cho tác vụ này.")
+            if item["vendor"] in spend.VENDORS and not spend.rates(item["model"], time.time()):
+                raise AccountError(400, f"Chưa có giá của {item['model']} nên không giữ được trần chi phí. Hãy chọn model khác.")
             refs.append(dict(vendor=item["vendor"], model=item["model"],
                              effort=level_of(item["vendor"], item["model"], item.get("effort", ""))))
         if len(refs) == 2 and refs[0] == refs[1]:
@@ -132,6 +147,8 @@ class BotModels:
         rows = [dict(vendor=row["vendor"], model=str(row.get("model") or ""),
                      effort=level_of(row["vendor"], str(row.get("model") or ""), str(row.get("effort") or "")))
                 for row in rows if isinstance(row, dict) and row.get("vendor") in TASKS[task][2]] if isinstance(rows, list) else []
+        if not rows and name == "plan":
+            return self._saved("community.draft")
         if not rows and service == "community":
             return [dict(vendor="agy", model=self.default_model(), effort="")]
         return rows
@@ -143,19 +160,29 @@ class BotModels:
         raw["vendors" if service == "deals" else name] = refs
         _atomic_write_json(self.files[service], raw)
 
-    def save(self, task: object, raw: object) -> list[dict]:
-        service, _ = self._task(task)
-        refs = self._refs(task, raw)
-        if not refs and service == "community":
-            raise AccountError(400, "Tác vụ này cần một model chính.")
+    def save(self, changes: object) -> dict[str, list[dict]]:
+        """Saves one or more tasks. Nothing is written when one of them is refused."""
+        if not isinstance(changes, dict) or not changes:
+            raise AccountError(400, "Chưa có thay đổi để lưu.")
+        wanted = {}
+        for task, raw in changes.items():
+            service, _ = self._task(task)
+            try:
+                wanted[task] = self._refs(task, raw)
+                if not wanted[task] and service == "community":
+                    raise AccountError(400, "Tác vụ này cần một model chính.")
+            except AccountError as error:
+                raise AccountError(error.status, f"{TASKS[task][0]}: {error}") from None
         with self.lock:
-            old = self._saved(task)
-            if refs == old:
-                return refs
-            kept = _read_json(self.previous, {})
-            _atomic_write_json(self.previous, {**(kept if isinstance(kept, dict) else {}), task: old})
-            self._write(task, refs)
-        return refs
+            old = {task: self._saved(task) for task in wanted}
+            changed = {task: refs for task, refs in old.items() if refs != wanted[task]}
+            if changed:
+                kept = _read_json(self.previous, {})
+                _atomic_write_json(self.previous, {**(kept if isinstance(kept, dict) else {}), **changed})
+            for task in sorted(wanted, key="community.plan".__eq__):  # last: without its own choice it follows the draft
+                if wanted[task] != self._saved(task):
+                    self._write(task, wanted[task])
+        return wanted
 
     def restore(self, task: object) -> list[dict]:
         """Back to the choice before the last save. Doing it twice returns to where it was."""
@@ -163,7 +190,7 @@ class BotModels:
         kept = _read_json(self.previous, {})
         if not isinstance(kept, dict) or task not in kept:
             raise AccountError(409, "Chưa có lần lưu trước.")
-        return self.save(task, kept[task])
+        return self.save({task: kept[task]})[task]
 
     # What can be chosen
 
@@ -173,6 +200,10 @@ class BotModels:
         if vendor == "deepseek":
             key = _read_json(self.accounts.keys.path, {}).get("key")
             return self.deepseek(key) if key else []
+        if vendor == "gemini":
+            store = self.accounts.stores["gemini"]
+            key = _read_json(store.path, {}).get("key")
+            return gemini_models(store.ask(key)[1]) if key else []
         command = self.accounts.launcher.find(self.accounts.vendors[vendor])
         if not command:
             return []
@@ -195,7 +226,7 @@ class BotModels:
 
     def view(self, fresh: bool = False) -> dict:
         accounts = [row for row in self.accounts.view(fresh)["vendors"] if self.files]
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(5) as pool:
             lists = list(pool.map(lambda row: self._models(row["id"], f"{row['state']} {row['account']}", fresh)
                                   if row["state"] != "missing" else [], accounts))
         with self.lock:

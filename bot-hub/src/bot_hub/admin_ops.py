@@ -236,11 +236,6 @@ def emergency_pause_all(hub) -> dict:
         if entry.controllable and entry.unit_scope == "user" and entry.unit and entry.unit != "bot-hub.service":
             if entry.unit not in units:
                 units.append(entry.unit)
-    mgmt = hub.config.management
-    if mgmt.enabled and mgmt.community and mgmt.community.draft_timer:
-        dt_unit = mgmt.community.draft_timer
-        if dt_unit != "bot-hub.service" and dt_unit not in units:
-            units.append(dt_unit)
     results = []
     all_ok = True
     for unit in units:

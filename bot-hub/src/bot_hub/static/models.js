@@ -2,7 +2,7 @@
 
 // Which model does which task of the bots on this machine. Labels go through text nodes.
 const BotModels = (() => {
-  const names={codex:'Codex',claude:'Claude',agy:'Antigravity',deepseek:'DeepSeek'};
+  const names={codex:'Codex',claude:'Claude',agy:'Antigravity',deepseek:'DeepSeek',gemini:'Gemini API'};
   const slots=['Model chính','Dự phòng'];
   let request=0, timer, data=null, drafts={}, busy=false, picker=null;
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -41,6 +41,13 @@ const BotModels = (() => {
   const fold=value=>value.normalize('NFD').replace(/\p{M}/gu,'').replace(/đ/gi,'d').toLowerCase();
   const slotOf=(task,index)=>$('model-panel').querySelector('[data-slot="'+task.id+'/'+index+'"]');
 
+  const unsaved=()=>data.tasks.filter(task=>drafts[task.id]);
+  function discard(ids) {
+    for (const id of ids) delete drafts[id];
+    picker?.close();
+    render();
+  }
+
   /** Search on top, one button per connected vendor, its models, the effort at the bottom. A choice counts at once. */
   function pick(opened,index) {
     const id=opened.id;
@@ -64,7 +71,7 @@ const BotModels = (() => {
     // A choice of a vendor without a list, or one typed by hand, still gets every level.
     const levelsOf=(name,model)=>{
       const found=data.vendors.find(v=>v.id===name)?.models.find(m=>m.id===model);
-      const efforts=found ? found.efforts : name==='deepseek' || name==='agy' && /-(low|medium|high|xhigh|max)$/.test(model) ? [] : ['low','medium','high','xhigh','max'];
+      const efforts=found ? found.efforts : name==='deepseek' || name==='agy' && /-(low|medium|high|xhigh|max)$/.test(model) ? [] : name==='gemini' ? ['low','medium','high'] : ['low','medium','high','xhigh','max'];
       return efforts.length ? ['',...efforts] : [];
     };
     const linked=()=>data.vendors.filter(v=>v.state==='on').map(v=>v.id);
@@ -234,16 +241,18 @@ const BotModels = (() => {
     load(); // an account connected since the page opened
   }
 
-  async function send(operation,task,refs) {
+  const post=(operation,body)=>apiJson('/api/models/'+operation,{method:'POST',body:JSON.stringify(body)});
+  async function send(operation,body) {
     if (busy) return;
     busy=true;
     render();
     try {
-      await apiJson('/api/models/'+operation,{method:'POST',body:JSON.stringify({task:task.id,...(refs?{refs}:{})})});
-      if (operation!=='trial') {
-        delete drafts[task.id];
-        showToast(operation==='save'?'Đã lưu. Áp dụng từ lần chạy tiếp theo.':'Đã quay về lần lưu trước.');
-      }
+      await post(operation,body);
+      if (operation==='save') {
+        const saved=Object.keys(body.changes);
+        for (const id of saved) delete drafts[id];
+        showToast('Đã lưu '+saved.length+' thay đổi. Áp dụng từ lần chạy tiếp theo.');
+      } else if (operation==='restore') showToast('Đã quay về lần lưu trước.');
     } catch(error) {
       if (error instanceof Unauthorized) return showLogin();
       showToast(error.message,'error');
@@ -273,9 +282,23 @@ const BotModels = (() => {
     return el('div',{class:'model-results'},lines);
   }
 
+  /** One place to save, for a single change as well as for many. */
+  function saveBar(tasks) {
+    const wrong=tasks.some(twice);
+    const drop=button(tasks.length>1?'Bỏ tất cả':'Bỏ thay đổi',()=>discard(tasks.map(task=>task.id)));
+    const save=button(busy?'Đang lưu…':tasks.length>1?'Lưu '+tasks.length+' thay đổi':'Lưu thay đổi',
+      ()=>send('save',{changes:Object.fromEntries(tasks.map(task=>[task.id,refsOf(task)]))}),'primary');
+    drop.disabled=busy;
+    save.disabled=busy || wrong;
+    return el('div',{class:'ai-save card model-save',role:'region','aria-label':'Thay đổi chưa lưu'},
+      el('div',{class:'model-save-what'},el('strong',null,tasks.length+' thay đổi chưa lưu'),
+        wrong ? el('span',{class:'error-text'},'Model dự phòng trùng model chính.') : text(tasks.map(task=>task.title).join(', '))),
+      el('div',{class:'agent-actions'},drop,save));
+  }
+
   function render() {
     if (!data) return;
-    const focus=document.activeElement?.dataset?.slot;
+    const focus=document.activeElement?.dataset?.slot, waiting=unsaved();
     const row=task=>{
       const refs=refsOf(task), draft=Boolean(drafts[task.id]);
       const action=(title,click,kind,off)=>{ const node=button(title,click,kind); node.disabled=busy || Boolean(off); return node; };
@@ -283,15 +306,15 @@ const BotModels = (() => {
         el('div',{class:'model-about'},el('h3',null,task.title,' ',text(task.bot)),el('p',{class:'muted'},task.note)),
         slot(task,0),slot(task,1),
         el('div',{class:'model-foot'},results(task),el('div',{class:'agent-actions'},
-          action('Chạy thử',()=>send('trial',task,refs),'',!refs.length || twice(task) || refs.some(ref=>trialOf(task,ref)?.phase==='running')),
-          draft ? action('Bỏ thay đổi',()=>{ delete drafts[task.id]; render(); })
-            : action('Quay về lần lưu trước',()=>send('restore',task),'',!task.previous),
-          draft && action('Lưu',()=>send('save',task,refs),'primary',twice(task)))));
+          action('Chạy thử',()=>send('trial',{task:task.id,refs}),'',!refs.length || twice(task) || refs.some(ref=>trialOf(task,ref)?.phase==='running')),
+          draft ? action('Bỏ thay đổi',()=>discard([task.id]))
+            : action('Quay về lần lưu trước',()=>send('restore',{task:task.id}),'',!task.previous))));
     };
     $('model-panel').replaceChildren(el('section',{class:'card ai-section'},
       el('div',{class:'ai-head'},el('h2',null,'Model cho BOT'),button('Đọc lại danh sách model',()=>load(true))),
       el('div',null,text('Thay đổi áp dụng từ lần chạy tiếp theo. Chạy thử gửi một câu hỏi ngắn tới hãng và tính vào hạn mức hoặc số dư.')),
-      ...data.tasks.map(row)));
+      ...data.tasks.map(row)),
+      ...(waiting.length ? [saveBar(waiting)] : []));
     $('model-panel').hidden=false;
     if (focus) $('model-panel').querySelector('[data-slot="'+focus+'"]')?.focus();
   }
@@ -306,6 +329,7 @@ const BotModels = (() => {
       if (!next?.tasks.length) return clear();
       const changed=!same(data,next);
       data=next;
+      for (const task of data.tasks) if (same(drafts[task.id],task.refs)) delete drafts[task.id];
       if (changed) { render(); picker?.update(); }
       if (data.trials.some(t=>t.phase==='running')) wait=2000;
     } catch(error) {

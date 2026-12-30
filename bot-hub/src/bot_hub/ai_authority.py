@@ -100,6 +100,23 @@ def totals(rows):
                 tokens=sum(tokens) if tokens else None, missing_tokens=len(rows)-len(tokens))
 
 
+def report(items, query, start, end, now):
+    rows, shared = [], 0
+    facets = {k:set() for k in FILTERS}
+    for row in items:
+        for key in facets:
+            if row[key]:
+                facets[key].add(row[key])
+        if any(row[k] != query[k] for k in FILTERS & query.keys() - {"dna"}):
+            continue
+        if "dna" in query and row["dna"] != query["dna"]:
+            shared += row["scope"] == "shared"
+            continue
+        rows.append(row)
+    return dict(rows=rows, shared=shared, start=start, end=end, updated=now,
+                facets={k:sorted(v) for k,v in facets.items()}, **totals(rows))
+
+
 class Authority:
     def __init__(self, path, source, clock=time.time):
         self.source, self.clock = source, clock
@@ -293,24 +310,10 @@ class Authority:
         start, end = interval(query, now)
         if "service" in query:
             require(query["service"] in grant.services, 403)
-        rows, shared = [], 0
-        facets = {k:set() for k in FILTERS}
-        for item in self.db.execute("SELECT service,priced FROM calls WHERE ts>=? AND ts<? ORDER BY ts DESC,id",
-                                    (start,end)):
-            if item["service"] not in grant.services:
-                continue
-            row = json.loads(item["priced"])
-            for key in facets:
-                if row[key]:
-                    facets[key].add(row[key])
-            if any(row[k] != query[k] for k in FILTERS & query.keys() - {"dna"}):
-                continue
-            if "dna" in query and row["dna"] != query["dna"]:
-                shared += row["scope"] == "shared"
-                continue
-            rows.append(row)
-        return dict(rows=rows, shared=shared, start=start, end=end, updated=now,
-                    facets={k:sorted(v) for k,v in facets.items()}, **totals(rows))
+        items = self.db.execute("SELECT service,priced FROM calls WHERE ts>=? AND ts<? ORDER BY ts DESC,id",
+                                (start,end))
+        return report((json.loads(item["priced"]) for item in items if item["service"] in grant.services),
+                      query, start, end, now)
 
 
 def reference(provider, account, model):

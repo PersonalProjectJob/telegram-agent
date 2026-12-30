@@ -13,6 +13,8 @@ from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from agentfleet_common import decision
+
 from .timeutil import iso
 
 BOT_ID = "nexora-community"
@@ -22,7 +24,6 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
 TYPES = ("Business", "Personal")
 ACTIVATIONS = ("verified_on_prod", "pilot", "pending", "disabled")
 DISCLOSURES = ("verified_in_profile_or_page", "needs_recheck", "pending")
-MODES = ("draft", "live", "paused")
 RUNTIME_DEFAULTS = {
     "parallel": 5,
     "post_cooldown_minutes": 60,
@@ -186,12 +187,8 @@ class CommunityAdmin:
             return {
                 "owner": "AlexChu",
                 "host": "gw-01",
-                "mode": "draft",
-                "model": "qwen3.5:9b",
-                "publication_enabled": False,
                 "runbook_version": "v1.0.22",
                 "accounts": [],
-                "cases": [],
             }
         data = json.loads(self.roster_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
@@ -347,15 +344,6 @@ class CommunityAdmin:
                 "last_event": last_events.get(name),
             })
         return {
-            "settings": {
-                "owner": data.get("owner", "AlexChu"),
-                "host": data.get("host", "gw-01"),
-                "mode": data.get("mode", "draft"),
-                "model": data.get("model", "qwen3.5:9b"),
-                "publication_enabled": bool(data.get("publication_enabled", False)),
-                "runbook_version": data.get("runbook_version", ""),
-                "cases": [str(c) for c in (data.get("cases") or [])],
-            },
             "summary": {
                 "total": len(enriched),
                 "business": business,
@@ -366,7 +354,6 @@ class CommunityAdmin:
                 "types": list(TYPES),
                 "activations": list(ACTIVATIONS),
                 "disclosures": list(DISCLOSURES),
-                "modes": list(MODES),
             },
             "accounts": enriched,
         }
@@ -415,31 +402,6 @@ class CommunityAdmin:
         if len(accounts) <= 1:
             raise ValueError("Không thể xóa persona cuối cùng trong danh sách.")
         accounts.pop(idx)
-        self._save_roster(data)
-        return self.get_roster()
-
-    def update_settings(self, payload: object) -> dict:
-        if not isinstance(payload, dict):
-            raise ValueError("Dữ liệu cấu hình không hợp lệ.")
-        data = self._load_roster()
-        if "mode" in payload:
-            if payload["mode"] not in MODES:
-                raise ValueError("mode không hợp lệ.")
-            data["mode"] = payload["mode"]
-        if "model" in payload:
-            data["model"] = _clean_line(payload["model"], "Model", 80, required=True)
-        if "publication_enabled" in payload:
-            if not isinstance(payload["publication_enabled"], bool):
-                raise ValueError("publication_enabled phải là boolean.")
-            data["publication_enabled"] = payload["publication_enabled"]
-        if "cases" in payload:
-            raw_cases = payload["cases"]
-            if not isinstance(raw_cases, list) or len(raw_cases) > 20:
-                raise ValueError("cases phải là danh sách tối đa 20 mục.")
-            cases = [_clean_line(c, "Kịch bản", 1000) for c in raw_cases if str(c).strip()]
-            if not cases:
-                raise ValueError("Cần ít nhất 1 kịch bản draft.")
-            data["cases"] = cases
         self._save_roster(data)
         return self.get_roster()
 
@@ -531,6 +493,17 @@ class CommunityAdmin:
 
         _atomic_write(self.runtime_config_path, clean)
         return self.get_runtime_config()
+
+    def get_decision(self) -> dict:
+        """The guidance of the deciding agent; the bot reads it at the start of each batch."""
+        return dict(decision.read(self.runtime_config_path.parent), longest=decision.LONGEST,
+                    default=decision.DEFAULT.read_text("utf-8").strip())
+
+    def save_decision(self, payload: object) -> dict:
+        if not isinstance(payload, dict) or payload.keys() != {"text", "enabled"}:
+            raise ValueError("Dữ liệu điều phối không hợp lệ.")
+        decision.save(self.runtime_config_path.parent, payload["text"], payload["enabled"])
+        return self.get_decision()
 
     def reset_runtime_config(self) -> dict:
         if self.runtime_config_path.is_file():

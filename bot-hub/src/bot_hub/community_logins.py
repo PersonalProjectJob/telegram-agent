@@ -65,6 +65,11 @@ class CommunityLogins:
                                    password=self._password(a), job=jobs.get(a["dna"])) for a in roster],
                     running=any(job["phase"] in ("queued", "running") for job in jobs.values()))
 
+    def saved(self, names: object) -> bool:
+        """Whether a password is kept for one of these personas, so that signing in would replace it."""
+        return isinstance(names, dict) and any(
+            row["dna"] in names and row["password"] != "none" for row in self.view()["accounts"])
+
     def connect(self, passwords: object, done=lambda dna, ok, message: None) -> int:
         accounts = {a["dna"]: a for a in self.admin.activity_accounts()}
         if not isinstance(passwords, dict) or not passwords or passwords.keys() - accounts.keys():

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from . import crawl, export
 from .activity import Activity
-from .agent import Agent
+from .agent import Agent, recorder
 from .markets import MARKETS, today
 from .places import Places
 from .research import Research
@@ -107,7 +107,8 @@ def _run(data, note, client, policy, industry, sources, log, vietnam=()):
             telemetry = configured('deals', note.run['id'])
         vendors = telemetry.tasks['research'] if managed else settings['vendors']
         agent = Agent(vendors, settings.get('timeout_seconds', 900),
-                      settings.get('total_seconds', 2400), log=log, telemetry=telemetry)
+                      settings.get('total_seconds', 2400), log=log, telemetry=telemetry,
+                      usage=None if managed else recorder(data, note.run['id']))
     except Exception as error:
         # Research is optional. Never revert to local vendors on a managed outage.
         problem = 'Không thể lấy cấu hình AI từ Listener.' if managed else 'Không đọc được cấu hình agent.'
@@ -173,7 +174,7 @@ def _describe(note, report, openings, learned, agent, problem, files):
         attend('action', problem, 'Kiểm tra kết nối và cấu hình AI trước khi thử lại.')
     elif not agent.vendors:
         attend('action', 'Chưa chọn tài khoản OAuth cho agent nên chưa tìm Grand Opening.',
-               'Kết nối Codex, Claude, agy hoặc DeepSeek trong Bot Hub, rồi chọn model.')
+               'Kết nối Codex, Claude, agy, DeepSeek hoặc Gemini API trong Bot Hub, rồi chọn model.')
     elif problem:
         attend('action', 'Agent không chạy được: ' + problem, 'Đăng nhập lại vendor rồi chạy lại.')
     for key, item in report['sources'].items():

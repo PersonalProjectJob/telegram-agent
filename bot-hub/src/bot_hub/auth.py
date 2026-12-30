@@ -13,6 +13,7 @@ from pathlib import Path
 
 N, R, P = 2**14, 8, 1
 SESSION_SECONDS = 12 * 3600
+CONFIRM_SECONDS = 15 * 60  # how long one entry of the password covers changes made in the same session
 ATTEMPTS, WINDOW_SECONDS = 5, 300
 MIN_LENGTH = 8
 
@@ -55,6 +56,7 @@ class Sessions:
     def __init__(self, clock=time.monotonic) -> None:
         self._clock = clock
         self._items: dict[str, float] = {}
+        self._confirmed: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def create(self) -> str:
@@ -65,7 +67,18 @@ class Sessions:
             while len(self._items) >= 100:
                 del self._items[next(iter(self._items))]
             self._items[token] = now + SESSION_SECONDS
+            self._confirmed = {k: v for k, v in self._confirmed.items() if v > now and k in self._items}
+            self._confirmed[token] = now + CONFIRM_SECONDS  # the password was typed just now
         return token
+
+    def confirm(self, token: str) -> None:
+        with self._lock:
+            if token in self._items:
+                self._confirmed[token] = self._clock() + CONFIRM_SECONDS
+
+    def confirmed(self, token: str) -> bool:
+        with self._lock:
+            return self._confirmed.get(token, 0) > self._clock()
 
     def valid(self, token: str) -> bool:
         with self._lock:
@@ -74,12 +87,14 @@ class Sessions:
     def drop(self, token: str) -> None:
         with self._lock:
             self._items.pop(token, None)
+            self._confirmed.pop(token, None)
 
     def reset_with_new(self) -> str:
         """Invalidate all existing sessions and issue one fresh session token."""
         token = secrets.token_urlsafe(32)
         with self._lock:
             self._items = {token: self._clock() + SESSION_SECONDS}
+            self._confirmed = {token: self._clock() + CONFIRM_SECONDS}
         return token
 
 

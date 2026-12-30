@@ -17,6 +17,7 @@ const TAB_LABELS = {
   personas: 'Personas',
   community_runtime: 'Cài đặt hoạt động',
 };
+const ACTIVATIONS = { verified_on_prod: 'Đang hoạt động', pilot: 'Thử nghiệm', pending: 'Chờ bật, không đăng', disabled: 'Đã tắt, không đăng' };
 const VALID_TABS = new Set(Object.keys(TAB_LABELS));
 const VALID_ADMIN_TABS = new Set(['ai', 'costs', 'keys', 'health', 'schedules', 'audit', 'password']);
 const SCHEDULE_PRESETS = [
@@ -60,7 +61,7 @@ function el(tag, attrs, ...children) {
 function vendorLogo(vendor, model = '') {
   const maker = vendor === 'agy' && /^(gemini|claude|gpt)/.exec(model)?.[1];
   const name = { gemini: 'gemini', claude: 'claude', gpt: 'openai' }[maker]
-    || { codex: 'openai', claude: 'claude', agy: 'antigravity', deepseek: 'deepseek' }[vendor];
+    || { codex: 'openai', claude: 'claude', agy: 'antigravity', deepseek: 'deepseek', gemini: 'gemini' }[vendor];
   return el('img', { class: 'vendor-logo', src: `/static/vendor-${name}.svg`, alt: '', width: '20', height: '20', 'data-logo': name });
 }
 
@@ -313,6 +314,17 @@ function eventContent(event) {
     contentActions(event));
 }
 
+function blockedDetail(event) {
+  const d = event.detail;
+  if (!d) return event.reason ? el('p', { class: 'muted' }, event.reason) : null;
+  const row = (label, ...value) => el('div', null, el('dt', null, label), el('dd', { dir: 'auto' }, ...value));
+  return el('dl', { class: 'event-why' },
+    row('Lý do chặn', event.reason),
+    d.quote ? row('Trùng với', d.source + (d.title ? ` · ${d.title}` : ''), el('q', null, d.quote)) : null,
+    d.excerpt ? row('Đoạn vi phạm', el('q', null, d.excerpt)) : null,
+    d.fix ? row('Cách khắc phục', d.fix) : null);
+}
+
 function eventPanel(bot) {
   const rows = bot.events.map((event, index) => {
     const refs = [event.slot && `Lượt ${event.slot}`, event.target && `Bài ${event.target}`,
@@ -324,7 +336,7 @@ function eventPanel(bot) {
         statusNode(event.level, event.result, event.level === 'unknown' ? '·' : null)),
       event.title ? el('p', null, event.title) : null,
       eventContent(event),
-      event.reason ? el('p', { class: 'muted' }, event.reason) : null,
+      blockedDetail(event),
       refs.length ? el('p', { class: 'event-meta' }, refs.join(' · ')) : null,
       event.run_id && BotAI.runLink(bot, event.run_id));
   });
@@ -392,6 +404,51 @@ function renderDetailHeader() {
 
 class Unauthorized extends Error {}
 
+let confirming = null;
+
+/** Asks for the admin password. One dialog, also when several requests need it at once. */
+function confirmAdmin() {
+  confirming ||= new Promise((resolve, reject) => {
+    let result = Object.assign(new Error('Chưa xác nhận mật khẩu quản trị nên chưa có gì thay đổi.'), { status: 428 });
+    const input = el('input', { id: 'admin-confirm', type: 'password', autocomplete: 'current-password', required: 'true' });
+    const errorBox = el('p', { class: 'error-text', role: 'alert' });
+    const submit = el('button', { type: 'submit', class: 'btn primary' }, 'Xác nhận');
+    const cancel = el('button', { type: 'button', class: 'btn' }, 'Huỷ');
+    const form = el('form', { class: 'modal-form' },
+      el('h2', { id: 'admin-confirm-title' }, 'Nhập mật khẩu quản trị'),
+      el('p', { class: 'muted' }, 'Cần khi sửa, thay hoặc xoá thông tin đang có. Nhập một lần, dùng được trong 15 phút.'),
+      el('div', { class: 'field' }, el('label', { for: 'admin-confirm' }, 'Mật khẩu quản trị'), input),
+      errorBox, el('div', { class: 'dialog-actions' }, cancel, submit));
+    const dialog = el('dialog', { 'aria-labelledby': 'admin-confirm-title' }, form);
+    cancel.addEventListener('click', () => dialog.close());
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      errorBox.textContent = '';
+      try {
+        await apiJson('/api/admin/confirm', { method: 'POST', body: JSON.stringify({ password: input.value }) });
+        result = null;
+        dialog.close();
+      } catch (error) {
+        if (error instanceof Unauthorized) { result = error; dialog.close(); return; }
+        errorBox.textContent = error.status ? error.message : 'Chưa gửi được yêu cầu. Hãy thử lại.';
+        submit.disabled = false;
+        input.select();
+      }
+    });
+    dialog.addEventListener('close', () => {
+      input.value = '';
+      dialog.remove();
+      confirming = null;
+      if (result) reject(result); else resolve();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    input.focus();
+  });
+  return confirming;
+}
+
 async function apiJson(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (options.body !== undefined && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
@@ -403,6 +460,10 @@ async function apiJson(url, options = {}) {
   });
   if (response.status === 401) throw new Unauthorized();
   if (response.status === 404 && !options.method) return null;
+  if (response.status === 428) {
+    await confirmAdmin();
+    return apiJson(url, options);
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(data.error || `HTTP ${response.status}`), {status:response.status});
   return data;
@@ -791,7 +852,7 @@ async function loadPersonasTab() {
                 : acc.session_state === 'expired'
                   ? el('span', { class: 'badge error' }, 'Phiên hết hạn')
                   : el('span', { class: 'badge warn' }, 'Chưa có session'),
-              el('span', { class: 'badge' }, acc.activation)),
+              el('span', { class: ['pending', 'disabled'].includes(acc.activation) ? 'badge warn' : 'badge' }, ACTIVATIONS[acc.activation] || acc.activation)),
             el('div', { class: 'persona-meta' },
               el('span', null, acc.email),
               acc.page_handle ? el('span', null, `Handle: ${acc.page_handle}`) : null,
@@ -801,45 +862,6 @@ async function loadPersonasTab() {
           el('span', null, el('b', null, 'Động cơ: '), acc.profile?.motivation || '—'),
           el('span', null, el('b', null, 'Giọng viết: '), acc.profile?.voice || '—'),
           el('span', null, el('b', null, 'Bỏ lượt: '), acc.profile?.when_to_skip || '—')));
-    });
-
-    const settingsForm = el('form', { class: 'modal-form' },
-      el('div', { class: 'form-grid' },
-        el('div', { class: 'field' },
-          el('label', { for: 'cs-mode' }, 'mode'),
-          el('select', { id: 'cs-mode', name: 'mode' },
-            data.options.modes.map((m) => el('option', { value: m, selected: data.settings.mode === m ? 'true' : null }, m)))),
-        el('div', { class: 'field' },
-          el('label', { for: 'cs-model' }, 'model (Ollama draft)'),
-          el('input', { id: 'cs-model', name: 'model', type: 'text', value: data.settings.model, maxlength: '80', required: 'true' })),
-        el('label', { class: 'check-item' },
-          el('input', { type: 'checkbox', name: 'publication_enabled', checked: data.settings.publication_enabled ? 'true' : null }),
-          'publication_enabled')),
-      el('div', { class: 'field' },
-        el('label', { for: 'cs-cases' }, 'Kịch bản draft (mỗi dòng 1 kịch bản)'),
-        el('textarea', { id: 'cs-cases', name: 'cases', rows: '4' }, (data.settings.cases || []).join('\n'))),
-      el('div', { class: 'dialog-actions' },
-        el('button', { type: 'submit', class: 'btn primary' }, 'Lưu cấu hình chung')));
-
-    settingsForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const cases = settingsForm.elements.cases.value.split('\n').map((s) => s.trim()).filter(Boolean);
-      try {
-        await apiJson('/api/community/settings', {
-          method: 'PUT',
-          body: JSON.stringify({
-            mode: settingsForm.elements.mode.value,
-            model: settingsForm.elements.model.value.trim(),
-            publication_enabled: Boolean(settingsForm.elements.publication_enabled.checked),
-            cases,
-          }),
-        });
-        showToast('Đã lưu cấu hình chung Community.');
-        loadPersonasTab();
-      } catch (err) {
-        if (err instanceof Unauthorized) return showLogin();
-        showToast(err.message || 'Lưu cấu hình chung thất bại.', 'error');
-      }
     });
 
     host.replaceChildren(
@@ -854,9 +876,6 @@ async function loadPersonasTab() {
             el('div', null, el('dt', null, 'Personal'), el('dd', null, String(data.summary.personal))),
             el('div', null, el('dt', null, 'Session sẵn sàng'), el('dd', null, String(data.summary.sessions_ready)))),
           el('div', { class: 'persona-list' }, cards))),
-      el('details', { class: 'card' },
-        el('summary', null, 'Cấu hình chung Community (mode, model, kịch bản draft)'),
-        el('div', { class: 'panel' }, el('div', { class: 'c' }, settingsForm))),
     );
   } catch (error) {
     if (error instanceof Unauthorized) return showLogin();
@@ -1029,7 +1048,6 @@ async function loadCommunityRuntimeTab() {
     const logKindSel = el('select', { 'aria-label': 'Loại nhật ký tác vụ' }, [
       el('option', { value: 'dryrun', selected: communityLogKind === 'dryrun' ? 'true' : null }, 'Dry-run'),
       el('option', { value: 'audit', selected: communityLogKind === 'audit' ? 'true' : null }, 'Audit session'),
-      el('option', { value: 'draft', selected: communityLogKind === 'draft' ? 'true' : null }, 'Draft AGY'),
     ]);
     const loadActionLogs = async () => {
       try {
@@ -1068,8 +1086,7 @@ async function loadCommunityRuntimeTab() {
       el('p', { class: 'muted' }, 'Chạy qua unit systemd riêng (không ảnh hưởng bộ nhớ Bot Hub) và không tự bật lịch chạy.'),
       el('div', { class: 'action-bar' },
         makeActionBtn('Chạy Dry-run ngay', 'dry_run', 'dryrun', 'btn primary sm'),
-        makeActionBtn('Kiểm tra Session (Audit)', 'audit', 'audit', 'btn sm'),
-        makeActionBtn('Chạy Draft AGY ngay', 'draft_now', 'draft', 'btn sm')),
+        makeActionBtn('Kiểm tra Session (Audit)', 'audit', 'audit', 'btn sm')),
       el('div', { class: 'sub-log' },
         el('div', { class: 'toolbar' }, logKindSel, refreshLogBtn),
         logPre));
@@ -1176,14 +1193,43 @@ async function loadCommunityRuntimeTab() {
     if (rt.managed) resetRtBtn.disabled = true;
     const rtCard = panel('Tham số hoạt động (runtime-config.json)', 'cr-form', rtForm);
 
-    // 3. Community timers
+    // 3. The agent that decides, and its Markdown
+    const dc = await apiJson('/api/community/decision');
+    const dcText = el('textarea', { id: 'dc-text', rows: '18', maxlength: String(dc.longest), spellcheck: 'false', required: 'true' });
+    dcText.value = dc.text;
+    const dcOn = el('input', { type: 'checkbox', id: 'dc-on' });
+    dcOn.checked = dc.enabled;
+    const dcReset = el('button', { type: 'button', class: 'btn' }, 'Nạp lại bản mặc định');
+    dcReset.addEventListener('click', () => { dcText.value = dc.default; showToast('Đã nạp bản mặc định vào ô soạn. Bấm Lưu để áp dụng.'); });
+    const dcForm = el('form', { class: 'modal-form' },
+      el('label', { class: 'check-item' }, dcOn, 'Dùng Agent điều phối'),
+      el('p', { class: 'muted' }, dc.enabled
+        ? 'Agent đang chọn DNA nào làm gì, với bài nào, theo hướng dẫn bên dưới. Danh sách Priority DNA chỉ còn quyết định DNA nào vào nhóm chạy trước.'
+        : 'Đang tắt: code chia bài lần lượt cho các DNA. Bật lên để Agent quyết định theo hướng dẫn bên dưới.'),
+      el('div', { class: 'field' }, el('label', { for: 'dc-text' }, 'Hướng dẫn cho Agent (Markdown)'), dcText,
+        el('span', { class: 'hint' }, 'Áp dụng từ nhóm DNA kế tiếp. Thời gian chờ, bài chặn, duyệt nội dung và kiểm tra trùng ý vẫn do hệ thống giữ. Agent lỗi thì code chia bài như cũ.')),
+      el('div', { class: 'dialog-actions' }, dcReset, el('button', { type: 'submit', class: 'btn primary' }, 'Lưu')));
+    dcForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await apiJson('/api/community/decision', { method: 'PUT', body: JSON.stringify({ text: dcText.value, enabled: dcOn.checked }) });
+        showToast(dcOn.checked ? 'Đã lưu. Agent điều phối đang bật.' : 'Đã lưu. Agent điều phối đang tắt.');
+        loadCommunityRuntimeTab();
+      } catch (err) {
+        if (err instanceof Unauthorized) return showLogin();
+        showToast(err.message || 'Lưu thất bại.', 'error');
+      }
+    });
+    const dcCard = panel('Agent điều phối (decision.md)', 'cr-decision', dcForm);
+
+    // 4. Community timers
     const commTimers = (sched?.timers || []).filter((t) => t.unit.startsWith('nexora-community-'));
     const schedCard = panel('Lịch chạy Community', 'cr-schedules',
       commTimers.length
         ? el('div', { class: 'schedule-list' }, commTimers.map((t) => scheduleCard(t, loadCommunityRuntimeTab)))
         : el('p', { class: 'muted' }, 'Chưa tìm thấy timer Community nào.'));
 
-    host.replaceChildren(actionsCard, rtCard, schedCard);
+    host.replaceChildren(actionsCard, dcCard, rtCard, schedCard);
     loadActionLogs();
   } catch (err) {
     if (err instanceof Unauthorized) return showLogin();

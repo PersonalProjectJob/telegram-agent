@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-import time
 from pathlib import Path
 
 MAX_SECONDS = 8 * 60
@@ -72,19 +71,3 @@ def busy_reason(now: float) -> str | None:
         if float(next_run[1:]) - now < MAX_SECONDS + HEADROOM_SECONDS:
             return f"Insufficient gap before {row.get('Id')}"
     return None
-
-
-def main() -> int:
-    try:
-        reason = busy_reason(time.time())
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        reason = f"Source Mirror check unavailable: {type(error).__name__}"
-    if reason:
-        print(f"Nexora draft skipped: {reason}", flush=True)
-        return 1
-    print("Nexora draft admitted: Source Mirror idle and time gap available", flush=True)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

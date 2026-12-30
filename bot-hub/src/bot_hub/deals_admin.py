@@ -13,7 +13,7 @@ from .timeutil import iso
 
 BATCH_FILE = re.compile(r"^Nexora_[A-Za-z0-9_-]+\.(json|csv)$")
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
-ALLOWED_VENDORS = ("codex", "claude", "agy", "deepseek")
+ALLOWED_VENDORS = ("codex", "claude", "agy", "deepseek", "gemini")
 
 POLICY_DEFAULTS = (
     ("target_per_source", 20, "Số offer mục tiêu mỗi nguồn (không phải quota)"),
@@ -262,7 +262,7 @@ class DealsAdmin:
             seen = set()
             for item in raw_vendors:
                 if not isinstance(item, dict) or item.get("vendor") not in ALLOWED_VENDORS:
-                    raise ValueError("Vendor agent chỉ nhận codex, claude hoặc agy.")
+                    raise ValueError("Vendor agent chỉ nhận codex, claude, agy, deepseek hoặc gemini.")
                 v = item["vendor"]
                 model = item.get("model", "")
                 effort = item.get("effort", "")

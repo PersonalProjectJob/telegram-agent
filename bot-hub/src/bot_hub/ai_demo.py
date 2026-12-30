@@ -110,11 +110,13 @@ else:
 def agent_accounts():
     """Sign-in with stand-ins: Codex completes by itself after 8 seconds, the others accept the code `demo`.
 
-    DeepSeek takes any key that ends in `demo`."""
+    DeepSeek and Gemini take any key that ends in `demo`."""
     from dataclasses import replace
     import sys
-    from .agent_accounts import VENDORS, AgentAccounts, KeyStore, Launcher
+    from agentfleet_common import spend
+    from .agent_accounts import VENDORS, AgentAccounts, GeminiKeys, KeyStore, Launcher
     folder = tempfile.TemporaryDirectory(prefix="hub-agents-")
+    spend.LEDGER = Path(folder.name)/"spend.sqlite3"
     (Path(folder.name)/"claude").touch()
 
     class Demo(Launcher):
@@ -134,7 +136,9 @@ def agent_accounts():
 
     return AgentAccounts(tuple(v if v.key else replace(v, hosts=("example.com",), command=(
         sys.executable, "-I", "-c", _CLI, v.id, folder.name)) for v in VENDORS), Demo(),
-        KeyStore(Path(folder.name)/"deepseek.json", balance))
+        KeyStore(Path(folder.name)/"deepseek.json", balance), GeminiKeys(Path(folder.name)/"gemini.json", lambda key: (
+            200, dict(models=[dict(name="models/gemini-4-hydrogen", thinking=True, supportedGenerationMethods=["generateContent"])]))
+            if key.endswith("demo") else (401, None)))
 
 
 _LOGIN = """

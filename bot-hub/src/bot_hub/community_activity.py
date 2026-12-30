@@ -11,6 +11,7 @@ from hashlib import sha256
 from heapq import heappush, heappushpop
 from pathlib import Path
 
+from .bot_models import REASONS as FAILURES
 from .community_admin import ERROR_STATUSES
 from .hub import HISTORY_DAYS, STATUS_LABELS
 from .timeutil import VN, parse_time
@@ -21,13 +22,19 @@ RESULTS = {
     "verified": "Đã xác minh", "already_present": "Đã có sẵn", "skip": "Bỏ lượt",
     "dry_run": "Chạy thử", "ready": "Sẵn sàng", "sending": "Đang gửi",
     "session_verified": "Phiên hợp lệ", "session_renewed": "Đã đăng nhập lại", "no_session": "Thiếu phiên đăng nhập",
-    "reconcile_required": "Cần đối soát", "candidate_assigned": "Đã phân bài",
+    "reconcile_required": "Cần đối soát", "candidate_assigned": "Đã phân bài", "planned": "Điều phối đã giao",
     "reply_found": "Có phản hồi", "source_pause": "Tạm dừng nguồn",
     "target_unavailable": "Không mở được bài", "target_deferred": "Hoãn xử lý",
     "target_changed": "Bài đã thay đổi", "not_reviewed": "Chưa duyệt", "blocked": "Bị chặn",
     "draft_error": "Lỗi soạn nháp", "identity_error": "Sai danh tính", "publish_error": "Lỗi gửi",
     "inbox_unavailable": "Không mở được hộp thư", "feed_unavailable": "Không tải được bảng tin",
 }
+
+# Codes the bot writes as a reason, also in older logs.
+CODES = {**FAILURES, "ValueError": "Model trả lời sai định dạng", "JSONDecodeError": "Model trả lời sai định dạng", "guard_stop": "Lượt bị dừng giữa chừng",
+         "insult_politics_religion_ethnicity": "Vi phạm nội dung: Xúc phạm liên quan đến chính trị, tôn giáo hoặc dân tộc",
+         "sexual_prostitution_child_obscenity": "Vi phạm nội dung: Nội dung khiêu dâm, mại dâm hoặc liên quan đến trẻ em",
+         "personal_abuse": "Vi phạm nội dung: Công kích hoặc hạ thấp người khác"}
 
 
 def _level(status: str) -> str:
@@ -51,6 +58,21 @@ def _text(value: object) -> str:
     if not isinstance(value, str):
         return ""
     return _redact(" ".join(value.split())[:300])
+
+
+def _reason(value: object) -> str:
+    head, colon, code = _text(value).rpartition(": ")
+    return head + colon + CODES.get(code, code)
+
+
+def _detail(entry: dict) -> dict | None:
+    """Why a draft was blocked and what to change, for the owner."""
+    found = entry.get("detail")
+    if not isinstance(found, dict) or entry.get("status") != "blocked":
+        return None
+    row = {key: _text(found.get(key)) for key in ("kind", "source", "title", "overlap", "excerpt", "fix")}
+    row["quote"] = _redact(" ".join(found["quote"].split())[:600]) if isinstance(found.get("quote"), str) else ""
+    return row
 
 
 def _body(value: object) -> str:
@@ -102,6 +124,9 @@ def _with_content(path: Path, dna: str, entries: list[dict]) -> list[dict]:
                     entry = checkpoint_entry(path, dna, event)
                     if entry:
                         event["content"] = _body(entry["draft"].get("text"))
+                        detail = _detail(entry)
+                        if detail:
+                            event["detail"] = detail
                 seen.add(key)
             else:
                 event.pop("content")
@@ -165,7 +190,7 @@ def _scan(path: Path, version: tuple, day: date, identities: tuple) -> tuple:
                         result=RESULTS.get(status, status), action=ACTIONS.get(action, action),
                         action_key=action, content=_body(event.get("text")),
                         run_id=_text(event.get("run_id")), slot=_text(event.get("slot")), title=title,
-                        reason=_text(event.get("reason")), target=_text(event.get("target_id")),
+                        reason=_reason(event.get("reason")), target=_text(event.get("target_id")),
                         related=_text(event.get("related_id")))
             heap = logs.setdefault(dna, [])
             push = heappush if len(heap) < LOG_LIMIT else heappushpop
@@ -203,7 +228,7 @@ def activity_bots(accounts: list[dict], path: Path | None, day: date, selected: 
             if recent:
                 run = {"error": "failed", "action": "warning", "ok": "ok",
                        "warning": "warning", "unknown": "unknown"}[_level(recent[1])]
-                if recent[1] in {"ready", "sending", "candidate_assigned"}:
+                if recent[1] in {"ready", "sending", "candidate_assigned", "planned"}:
                     run = "running"
             history.append({"day": dt.isoformat(), "status": run})
         bot = dict(id=bot_id, dna=dna, day=day.isoformat(), name=f"{dna} · {account['display_name']}",

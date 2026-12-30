@@ -9,7 +9,7 @@ Repository chỉ chứa **source code** và mẫu `roster.example.json` (email p
 | Biến môi trường | Mặc định | Nội dung |
 |---|---|---|
 | `NEXORA_COMMUNITY_DATA_ROOT` | `/data/repos/nexora-bot-hub/data` | Thư mục gốc dữ liệu runtime |
-| `NEXORA_COMMUNITY_DRAFT_DIR` | `/data/repos/nexora-bot-hub/data/community-draft` | `roster.json` thật, `runs/`, `latest.json` |
+| `NEXORA_COMMUNITY_DRAFT_DIR` | `/data/repos/nexora-bot-hub/data/community-draft` | `roster.json` thật |
 | `NEXORA_COMMUNITY_PROD_DIR` | `/data/repos/nexora-bot-hub/data/community-prod` | `sessions/*.json`, `rotation/events.jsonl`, `browsers/`, `venv/` |
 | `NEXORA_COMMUNITY_ROSTER` | `<draft_dir>/roster.json` | Đường dẫn file roster |
 | `NEXORA_COMMUNITY_ACTIVITY_DIR` | `/data/repos/nexora-bot-hub/data/bot-activity` | Thư mục báo cáo Bot Hub (`nexora-community/`) |
@@ -21,7 +21,7 @@ Repository chỉ chứa **source code** và mẫu `roster.example.json` (email p
 ## Lệnh CLI
 
 ```sh
-export PYTHONPATH=src
+export PYTHONPATH=src:../common/src
 
 # Đồng bộ báo cáo hoạt động (streaming events.jsonl) sang Bot Hub
 python3 -m nexora_community sync-activity --activity /data/repos/nexora-bot-hub/data/bot-activity --days 30
@@ -29,22 +29,15 @@ python3 -m nexora_community sync-activity --activity /data/repos/nexora-bot-hub/
 # Chạy xoay vòng PROD (cần Playwright venv)
 /data/repos/nexora-bot-hub/data/community-prod/venv/bin/python -m nexora_community rotation [--audit|--dry-run|--start-now]
 
-# Chạy draft bằng AGY CLI hoặc Ollama local
-python3 -m nexora_community draft-agy
-python3 -m nexora_community draft-ollama
-
-# Kiểm tra guard chống xung đột với NailHub Source Mirror
-python3 -m nexora_community.guard
 ```
 
-Số lượng persona không còn bị khóa cứng ở 10: có thể thêm/sửa/xóa trực tiếp qua tab **Personas** trên Bot Hub (hệ thống tự backup vào `.roster-backups/` và yêu cầu giữ tối thiểu 1 persona, không trùng `dna` hoặc `email`).
+Số lượng persona không còn bị khóa cứng ở 10: có thể thêm/sửa/xóa trực tiếp qua tab **Personas** trên Bot Hub (hệ thống tự backup vào `.roster-backups/` và yêu cầu giữ tối thiểu 1 persona, không trùng `dna` hoặc `email`). Trạng thái kích hoạt quyết định DNA có chạy không: `pending` và `disabled` không đăng, `pilot` và `verified_on_prod` có đăng. DNA bị tắt, xóa hoặc đổi tên giữa vòng sẽ rời vòng đó; DNA mới tham gia từ vòng kế tiếp.
 
 ## Systemd (User Units)
 
 Các file mẫu nằm trong `systemd/`:
 
 - `nexora-community-live.service` / `nexora-community-live.timer` — chạy `rotation` mỗi 5 phút (`Asia/Ho_Chi_Minh`).
-- `nexora-community-draft.service` / `nexora-community-draft.timer` — chạy `draft-agy` theo lịch với `guard` và `flock`.
 - `nexora-community-dryrun.service` — unit `oneshot` chạy tay `rotation --dry-run --start-now` từ Bot Hub.
 - `nexora-community-audit.service` — unit `oneshot` chạy tay `rotation --audit` từ Bot Hub (tự đồng bộ báo cáo sau khi chạy).
 
@@ -60,7 +53,7 @@ Cách dự phòng khi không mở được Bot Hub. `ACCOUNT` là phần trướ
 
 ```bash
 cd /data/repos/nexora-bot-hub/community
-export PYTHONPATH="$PWD/src" NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
+export PYTHONPATH="$PWD/src:$PWD/../common/src" NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
 PY=$NEXORA_COMMUNITY_PROD_DIR/venv/bin/python
 read -rsp 'Mật khẩu: ' PW; echo
 printf '%s' "$PW" | "$PY" -c 'import json,sys; print(json.dumps({"password": sys.stdin.read()}))' \

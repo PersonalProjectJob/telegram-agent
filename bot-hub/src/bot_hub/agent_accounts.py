@@ -8,9 +8,11 @@ from __future__ import annotations
 import codecs
 import http.client
 import json
+import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -19,6 +21,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+
+from agentfleet_common import spend
 
 SIGN_IN = 15 * 60  # seconds; a Codex device code lives this long
 CHECK = 12  # below the 20 seconds after which the page gives up
@@ -66,6 +70,7 @@ VENDORS = (
     Vendor("agy", "Antigravity (agy)", "Community · Deals", ("agy",), ("login", "--no-browser"), ("login", "--status"),
            ("logout",), ("accounts.google.com",)),
     Vendor("deepseek", "DeepSeek", "Community · Deals", (), (), (), (), (), key=True),
+    Vendor("gemini", "Gemini API (AI Studio)", "Community · Deals", (), (), (), (), (), key=True),
 )
 
 
@@ -110,10 +115,26 @@ def deepseek_balance(key: str) -> tuple[int, object]:
         connection.close()
 
 
+def gemini_models(key: str) -> tuple[int, object]:
+    """Lists the models, which costs nothing and tells whether Google knows the key. Its credit cannot be read this way."""
+    connection = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=8)
+    try:
+        connection.request("GET", "/v1beta/models?pageSize=1000", headers={"x-goog-api-key": key, "Accept": "application/json"})
+        response = connection.getresponse()
+        raw = response.read(2 * 1024 * 1024)
+        # Google answers 400 to a wrong key of the older kind and 401 to one of the newer kind.
+        code = 401 if response.status == 400 and b"API_KEY_INVALID" in raw else response.status
+        return code, json.loads(raw) if code == 200 else None
+    finally:
+        connection.close()
+
+
 class KeyStore:
     """The DeepSeek key of the bots, in the format agentfleet_common.ai_transport.read_key takes."""
 
     SCOPE = "deepseek|https://api.deepseek.com"
+    NAME = "DeepSeek"
+    SHAPE, SHAPED = re.compile(r"sk-[A-Za-z0-9_-]{16,200}"), "phải bắt đầu bằng sk-"
 
     def __init__(self, path: Path | None = None, ask=deepseek_balance) -> None:
         self.path, self.ask = path or Path.home() / ".config/bot-agents/deepseek.json", ask
@@ -123,8 +144,9 @@ class KeyStore:
             code, data = self.ask(key)
             if code == 200:
                 rows = data["balance_infos"]
-                row = next((row for row in rows if float(row["total_balance"]) > 0), rows[0])
-                method = f"Khóa API · Số dư {float(row['total_balance']):.2f} {str(row['currency'])[:3]}"
+                rows = [row for row in rows if float(row["total_balance"]) > 0] or rows[:1]  # one for each currency
+                method = "Khóa API · Số dư " + " + ".join(
+                    f"{float(row['total_balance']):.2f} {str(row['currency'])[:3]}" for row in rows)
                 return dict(state="on", method=method + ("" if data["is_available"] else " · Cần nạp thêm"), account=None)
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, IndexError, RecursionError):
             code = 0
@@ -141,14 +163,14 @@ class KeyStore:
 
     def save(self, key: object) -> None:
         key = key.strip() if isinstance(key, str) else ""
-        if not re.fullmatch(r"sk-[A-Za-z0-9_-]{16,200}", key):
-            raise AccountError(400, "Khóa DeepSeek không đúng dạng, phải bắt đầu bằng sk-.")
+        if not self.SHAPE.fullmatch(key):
+            raise AccountError(400, f"Khóa {self.NAME} không đúng dạng, {self.SHAPED}.")
         state = self.look(key)["state"]
         if state != "on":  # the key in use stays
-            raise AccountError(400 if state == "invalid" else 503, "DeepSeek không nhận khóa này." if state == "invalid"
-                               else "Chưa kiểm tra được khóa với DeepSeek. Hãy thử lại sau.")
+            raise AccountError(400 if state == "invalid" else 503, f"{self.NAME} không nhận khóa này." if state == "invalid"
+                               else f"Chưa kiểm tra được khóa với {self.NAME}. Hãy thử lại sau.")
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        handle, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".deepseek-")  # created 0600
+        handle, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".key-")  # created 0600
         try:
             with os.fdopen(handle, "w", encoding="ascii") as out:
                 json.dump(dict(key=key, scope=self.SCOPE), out)
@@ -156,6 +178,25 @@ class KeyStore:
         except OSError:
             os.unlink(temp)
             raise
+
+
+class GeminiKeys(KeyStore):
+    """The key of Google AI Studio, saved the same way."""
+
+    SCOPE = "gemini|https://generativelanguage.googleapis.com"
+    NAME = "Gemini"
+    SHAPE, SHAPED = re.compile(r"[A-Za-z0-9._-]{20,200}"), "hãy sao chép lại toàn bộ khóa từ Google AI Studio"
+
+    def __init__(self, path: Path, ask=gemini_models) -> None:
+        super().__init__(path, ask)
+
+    def look(self, key: str) -> dict:
+        try:
+            code, _ = self.ask(key)
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            code = 0
+        return dict(state="on" if code == 200 else "invalid" if code in (401, 403) else "unknown",
+                    method="Khóa API" if code == 200 else "", account=None)
 
 
 class Launcher:
@@ -344,10 +385,11 @@ class Job:
 
 class AgentAccounts:
     def __init__(self, vendors: tuple[Vendor, ...] = VENDORS, launcher: Launcher | None = None,
-                 keys: KeyStore | None = None) -> None:
+                 keys: KeyStore | None = None, gemini: GeminiKeys | None = None) -> None:
         self.vendors = {vendor.id: vendor for vendor in vendors}
         self.launcher = launcher or Launcher()
         self.keys = keys or KeyStore()
+        self.stores = dict(deepseek=self.keys, gemini=gemini or GeminiKeys(self.keys.path.with_name("gemini.json")))
         self.lock = threading.Lock()  # guards job and cache, never held while a CLI runs
         self.job: Job | None = None
         self.busy = False  # a start or a sign-out
@@ -359,7 +401,7 @@ class AgentAccounts:
             version = self.versions[vendor.id]
         command = None if vendor.key else self.launcher.find(vendor)
         if vendor.key:
-            found = self.keys.status()
+            found = self.stores[vendor.id].status()
         elif command is None:
             found = dict(state="missing", method="", account=None)
         else:
@@ -392,8 +434,42 @@ class AgentAccounts:
         if missing:
             with ThreadPoolExecutor(len(missing)) as pool:
                 known.update(zip([vendor.id for vendor in missing], pool.map(self.check, missing)))
-        return dict(vendors=[dict(known[v.id], id=v.id, label=v.label, used_by=v.used_by, key=v.key) for v in self.vendors.values()],
+        return dict(vendors=[dict(known[v.id], id=v.id, label=v.label, used_by=v.used_by, key=v.key, **(self.spending(v) if v.key else {})) for v in self.vendors.values()],
                     job=job.view() if job else None)
+
+    @staticmethod
+    def spending(vendor: Vendor) -> dict:
+        try:
+            return dict(currencies=spend.CURRENCIES[vendor.id], spend=spend.state(vendor.id))
+        except (OSError, sqlite3.Error):
+            return dict(currencies=spend.CURRENCIES[vendor.id], spend=None)  # the bots cannot read it either and send nothing
+
+    @staticmethod
+    def cap(vendor: Vendor | None, amount: object, currency: object) -> float:
+        if vendor is None or not vendor.key:
+            raise AccountError(400, "Hãng này không tính tiền theo khóa API.")
+        if currency not in spend.CURRENCIES[vendor.id]:
+            raise AccountError(400, f"{vendor.label} chỉ tính bằng {' hoặc '.join(spend.CURRENCIES[vendor.id])}.")
+        if type(amount) not in (int, float) or not math.isfinite(amount) or not 0 <= amount <= spend.HIGHEST[currency]:
+            raise AccountError(400, f"Cần đặt trần chi phí mỗi tháng, từ 0 đến {spend.HIGHEST[currency]:.0f} {currency}.")
+        return float(amount)
+
+    def set_cap(self, vendor_id: object, amount: object, currency: object = "USD") -> None:
+        vendor = self.vendors.get(vendor_id) if isinstance(vendor_id, str) else None
+        amount = self.cap(vendor, amount, currency)
+        try:
+            spend.set_cap(vendor.id, amount, currency)
+        except (OSError, sqlite3.Error):
+            raise AccountError(503, "Máy chủ chưa lưu được trần chi phí.") from None
+
+    def connected(self, vendor_id: object) -> bool:
+        """Whether connecting would replace a login or key. In doubt it would."""
+        vendor = self.vendors.get(vendor_id) if isinstance(vendor_id, str) else None
+        if vendor is None:
+            return False
+        if vendor.key:
+            return self.stores[vendor.id].path.exists()
+        return next(row for row in self.view()["vendors"] if row["id"] == vendor.id)["state"] not in ("off", "missing")
 
     def _claim(self, vendor_id: object) -> tuple[Vendor, list[str]]:
         vendor = self.vendors.get(vendor_id) if isinstance(vendor_id, str) else None
@@ -410,11 +486,14 @@ class AgentAccounts:
             self.busy = True
         return vendor, command
 
-    def connect(self, vendor_id: object, done=lambda vendor, phase: None, key: object = None) -> None:
+    def connect(self, vendor_id: object, done=lambda vendor, phase: None, key: object = None,
+                cap: object = None, currency: object = "USD") -> None:
         vendor, command = self._claim(vendor_id)
         if vendor.key:
             try:
-                self.keys.save(key)
+                self.cap(vendor, cap, currency)  # no key without a cap
+                self.stores[vendor.id].save(key)
+                self.set_cap(vendor.id, cap, currency)
                 self._forget(vendor)
             except OSError:
                 raise AccountError(503, "Máy chủ chưa lưu được khóa.") from None
@@ -440,7 +519,7 @@ class AgentAccounts:
         try:
             self.job = None  # its last message no longer holds
             if vendor.key:
-                self.keys.path.unlink(missing_ok=True)
+                self.stores[vendor.id].path.unlink(missing_ok=True)
             else:
                 self.launcher.run([*command, *vendor.logout])
             self._forget(vendor)

@@ -8,8 +8,8 @@ from pathlib import Path
 
 from . import paths
 
-TASKS = ("draft", "review", "similarity")
-VENDORS = ("codex", "claude", "agy", "deepseek")
+TASKS = ("draft", "review", "similarity", "plan")
+VENDORS = ("codex", "claude", "agy", "deepseek", "gemini")
 MODEL_RE = re.compile(r"[A-Za-z0-9._:/-]{1,80}")
 EFFORT_RE = re.compile(r"[a-z]{0,10}")
 

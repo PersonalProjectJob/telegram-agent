@@ -167,6 +167,12 @@ header {
   margin: var(--sp-1) 0 0; max-width: 72ch; color: var(--fg); line-height: 1.55;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.event-why { display: grid; gap: var(--sp-2); margin: var(--sp-2) 0 0; font-size: var(--t-sm); }
+.event-why > div { display: grid; grid-template-columns: 8.5em minmax(0, 72ch); gap: var(--sp-1) var(--sp-3); }
+.event-why dt { color: var(--fg-muted); }
+.event-why dd { margin: 0; overflow-wrap: anywhere; }
+.event-why q { display: block; margin-top: 2px; color: var(--fg-muted); }
+@media (max-width: 560px) { .event-why > div { grid-template-columns: minmax(0, 1fr); } }
 .content-actions {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2);
   margin-top: var(--sp-2); color: var(--fg-muted); font-size: var(--t-xs);
