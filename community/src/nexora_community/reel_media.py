@@ -1,4 +1,4 @@
-"""MP4 validation, lossless Veo pass-through, optional FFmpeg subtitle/hook burn, and poster extraction."""
+"""MP4 validation, lossless pass-through, optional FFmpeg subtitle/hook burn, and poster extraction."""
 
 from __future__ import annotations
 
@@ -214,7 +214,7 @@ def postprocess_reel(
     ffmpeg_bin: str | None = None,
     ffprobe_bin: str | None = None,
 ) -> dict:
-    """Validate MP4, preserve original Google Veo quality by default, and optionally burn overlay/subtitles.
+    """Validate MP4, preserve the original quality by default, and optionally burn overlay/subtitles.
 
     - When no overlay/subtitle burn is needed (or ffmpeg is unavailable), keeps the original MP4
       byte-for-byte (zero re-encode quality loss!) and only uses ffmpeg (if installed) to extract `poster.jpg`.
@@ -236,7 +236,7 @@ def postprocess_reel(
     should_reencode = bool(ffmpeg and burn_overlay and (has_hook or has_subs))
 
     if not should_reencode:
-        # Preserve original Veo MP4 byte-for-byte (100% original quality, no generational loss).
+        # Preserve the original MP4 byte-for-byte (100% original quality, no generational loss).
         shutil.copy2(src, final_video)
         extracted_poster = _extract_poster(ffmpeg, final_video, poster_path) if ffmpeg else None
         info = probe_video(final_video, ffprobe_bin=ffprobe_bin)

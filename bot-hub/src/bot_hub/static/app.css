@@ -365,6 +365,10 @@ th { color: var(--fg-muted); font-weight: 600; }
 .switch input:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .switch input, .switch input::after { transition: none; } }
 .topic-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t-sm); max-width: 76ch; }
+.topic-brief { margin-top: var(--sp-2); overflow-wrap: anywhere; }
+.topic-brief ul { margin: var(--sp-1) 0; padding-left: 20px; }
+.topic-brief p { margin: var(--sp-1) 0; }
+.topic-brief a + a { margin-left: 6px; }
 .persona-list { display: grid; gap: var(--sp-2); }
 .persona-card { padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); display: grid; gap: var(--sp-2); }
 .persona-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: var(--sp-2); }

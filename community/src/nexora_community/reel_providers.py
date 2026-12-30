@@ -1,10 +1,7 @@
-"""VideoProvider adapter layer for Nexora Community Reels (Google Veo primary + Mock + extensible slots).
+"""Video makers behind one interface: Gemini Omni Flash (paid) and an offline mock.
 
-Design goals:
-- Pure Python stdlib (`http.client`, `json`, `base64`, `urllib.parse`, `pathlib`).
-- Strict host allowlist for both API calls and generated video downloads (prevents SSRF / key leakage).
-- Monthly USD budget reservation/tracking per provider so video generation never exceeds the configured cap.
-- Injectable HTTP/sleep hooks for deterministic offline unit tests.
+A paid video is held under the monthly cap of the Gemini key (agentfleet_common.spend), together with every other
+call of that key. Google shut Veo down in the Gemini API on 2026-10-22; Omni Flash is its named replacement.
 """
 
 from __future__ import annotations
@@ -12,44 +9,23 @@ from __future__ import annotations
 import base64
 import http.client
 import json
-import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import threading
 import time
-import uuid
-from contextlib import closing
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 from urllib.parse import urlsplit
 
+from agentfleet_common import paid, spend
 from agentfleet_common.reels_store import MAX_VIDEO_BYTES
 
-VN = timezone(timedelta(hours=7))
-KEYS_DIR = Path.home() / ".config" / "bot-agents"
-VIDEO_SPEND_DB = KEYS_DIR / "video-spend.sqlite3"
-DEFAULT_MONTHLY_CAP_USD = 20.0
-DEFAULT_VEO_MODEL = "veo-3.1-fast-generate-001"
-
-GEMINI_API_HOST = "generativelanguage.googleapis.com"
-ALLOWED_DOWNLOAD_HOSTS = frozenset({
-    "generativelanguage.googleapis.com",
-    "storage.googleapis.com",
-})
-
-# Conservative USD/second estimates for Veo 3.1 tiers (720p/1080p with audio).
-VEO_USD_PER_SECOND = {
-    "lite": 0.08,
-    "fast": 0.12,
-    "standard": 0.40,
-}
-
-MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
-OPERATION_RE = re.compile(r"^[A-Za-z0-9/_.-]{4,240}$")
+HOST = paid.HOSTS["gemini"]
+MODEL = "gemini-omni-1.2-flash"
+MAKING = 300  # seconds Google may take for one video
+FILE_RE = re.compile(r"/v1beta/files/([A-Za-z0-9_-]{1,80}):download")
 
 # Minimal valid ISO BMFF ftyp header + free box for stub mode when ffmpeg is absent.
 MINIMAL_MP4_STUB = (
@@ -73,7 +49,6 @@ class VideoRequest:
     aspect_ratio: str = "9:16"
     resolution: str = "720p"
     negative_prompt: str = ""
-    generate_audio: bool = True
 
 
 @dataclass(frozen=True)
@@ -83,181 +58,16 @@ class VideoResult:
     provider: str
     model: str
     estimated_usd: float | None
-    operation_name: str = ""
+    usage: dict = field(default_factory=dict)  # tokens, for the cost page
 
 
-def veo_rate_per_second(model: str) -> float:
-    low = (model or "").lower()
-    if "lite" in low:
-        return VEO_USD_PER_SECOND["lite"]
-    if "fast" in low:
-        return VEO_USD_PER_SECOND["fast"]
-    return VEO_USD_PER_SECOND["standard"]
-
-
-def estimate_veo_cost(model: str, duration_sec: int) -> float:
-    secs = max(1, min(int(duration_sec), 60))
-    return round(veo_rate_per_second(model) * secs, 4)
-
-
-def _month_start_ts(now_ts: float | None = None) -> float:
-    ts = time.time() if now_ts is None else now_ts
-    dt = datetime.fromtimestamp(ts, VN).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    return dt.timestamp()
-
-
-class VideoBudgetLedger:
-    """Lightweight monthly USD cap guard for video API calls (reserves before calling, settles after)."""
-
-    def __init__(self, db_path: Path = VIDEO_SPEND_DB, default_cap: float = DEFAULT_MONTHLY_CAP_USD) -> None:
-        self.db_path = Path(db_path)
-        self.default_cap = float(default_cap)
-
-    def _open(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS limits (provider TEXT PRIMARY KEY, cap_usd REAL NOT NULL)"
-        )
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS video_calls (
-                id TEXT PRIMARY KEY,
-                provider TEXT NOT NULL,
-                model TEXT NOT NULL,
-                at REAL NOT NULL,
-                usd REAL NOT NULL,
-                settled INTEGER NOT NULL DEFAULT 0
-            )"""
-        )
-        try:
-            os.chmod(self.db_path, 0o600)
-        except OSError:
-            pass
-        return conn
-
-    def set_cap(self, provider: str, cap_usd: float) -> None:
-        if cap_usd < 0 or cap_usd > 10_000:
-            raise ValueError("cap_usd out of range")
-        with closing(self._open()) as db:
-            db.execute("INSERT OR REPLACE INTO limits VALUES (?, ?)", (provider, float(cap_usd)))
-
-    def month_used(self, provider: str, now_ts: float | None = None) -> tuple[float, float]:
-        with closing(self._open()) as db:
-            row = db.execute("SELECT cap_usd FROM limits WHERE provider=?", (provider,)).fetchone()
-            cap = float(row[0]) if row else self.default_cap
-            used_row = db.execute(
-                "SELECT COALESCE(SUM(usd), 0.0) FROM video_calls WHERE provider=? AND at>=?",
-                (provider, _month_start_ts(now_ts)),
-            ).fetchone()
-            return round(float(used_row[0]), 4), cap
-
-    def reserve(self, provider: str, model: str, estimated_usd: float, now_ts: float | None = None) -> str:
-        ts = time.time() if now_ts is None else now_ts
-        with closing(self._open()) as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                row = db.execute("SELECT cap_usd FROM limits WHERE provider=?", (provider,)).fetchone()
-                cap = float(row[0]) if row else self.default_cap
-                used_row = db.execute(
-                    "SELECT COALESCE(SUM(usd), 0.0) FROM video_calls WHERE provider=? AND at>=?",
-                    (provider, _month_start_ts(ts)),
-                ).fetchone()
-                used = float(used_row[0])
-                if used + estimated_usd > cap + 1e-9:
-                    db.execute("ROLLBACK")
-                    raise VideoProviderError(
-                        "cap",
-                        f"Đã chạm trần chi phí video tháng ({used:.2f}/{cap:.2f} USD cho {provider}).",
-                    )
-                call_id = uuid.uuid4().hex
-                db.execute(
-                    "INSERT INTO video_calls (id, provider, model, at, usd, settled) VALUES (?, ?, ?, ?, ?, 0)",
-                    (call_id, provider, model, ts, float(estimated_usd)),
-                )
-                db.execute("COMMIT")
-                return call_id
-            except BaseException:
-                if db.in_transaction:
-                    db.execute("ROLLBACK")
-                raise
-
-    def settle(self, call_id: str, actual_usd: float | None) -> None:
-        with closing(self._open()) as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                usd = 0.0 if actual_usd is None else float(actual_usd)
-                db.execute("UPDATE video_calls SET usd=?, settled=1 WHERE id=?", (usd, call_id))
-                db.execute("COMMIT")
-            except BaseException:
-                if db.in_transaction:
-                    db.execute("ROLLBACK")
-                raise
-
-
-def load_gemini_video_config(keys_dir: Path = KEYS_DIR) -> tuple[str, str]:
-    """Load Gemini API key and optional Veo model override without exposing secrets to logs."""
-    model = os.environ.get("NEXORA_VEO_MODEL", "").strip() or DEFAULT_VEO_MODEL
-    key = ""
-    for filename in ("video-provider.json", "gemini.json"):
-        path = Path(keys_dir) / filename
-        if not path.is_file() or path.is_symlink():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        if filename == "video-provider.json":
-            veo_cfg = data.get("veo") if isinstance(data.get("veo"), dict) else data
-            if isinstance(veo_cfg.get("model"), str) and MODEL_ID_RE.fullmatch(veo_cfg["model"].strip()):
-                model = veo_cfg["model"].strip()
-            if isinstance(veo_cfg.get("key"), str) and veo_cfg["key"].strip():
-                key = veo_cfg["key"].strip()
-                break
-        elif isinstance(data.get("key"), str) and data["key"].strip():
-            key = data["key"].strip()
-            break
-    if not key:
-        key = os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("GOOGLE_API_KEY", "").strip()
-    return key, model
-
-
-def _default_https_request(
-    host: str,
-    method: str,
-    path: str,
-    headers: dict[str, str],
-    body: bytes | None = None,
-    timeout: int = 60,
-    max_bytes: int = 20 * 1024 * 1024,
-) -> tuple[int, dict[str, str], bytes]:
-    if host not in ALLOWED_DOWNLOAD_HOSTS:
-        raise VideoProviderError("provider_error", f"Host không nằm trong danh sách cho phép: {host}")
-    conn = http.client.HTTPSConnection(host, timeout=timeout)
-    try:
-        conn.request(method, path, body=body, headers=headers)
-        resp = conn.getresponse()
-        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
-        raw = resp.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise VideoProviderError("provider_error", "Phản hồi video vượt quá giới hạn dung lượng cho phép.")
-        return resp.status, resp_headers, raw
-    except (OSError, http.client.HTTPException) as exc:
-        raise VideoProviderError("provider_error", f"Lỗi kết nối tới {host}: {type(exc).__name__}") from None
-    finally:
-        conn.close()
-
-
-def _classify_http_error(status: int, raw: bytes) -> VideoProviderError:
-    low = raw[:2000].decode("utf-8", errors="replace").lower()
-    if status in (401, 403) or (status == 400 and "api_key_invalid" in low):
-        return VideoProviderError("auth", "Khóa Gemini API bị từ chối hoặc không có quyền gọi Veo.")
-    if status in (402, 429) or "quota" in low or "resource_exhausted" in low:
-        return VideoProviderError("quota", "Tài khoản Gemini/Veo đã hết hạn mức hoặc bị giới hạn tốc độ.")
-    if status == 504:
-        return VideoProviderError("timeout", "Máy chủ tạo video phản hồi quá thời gian chờ.")
-    return VideoProviderError("provider_error", f"Gemini Veo API trả về HTTP {status}.")
+PROBLEMS = {
+    "auth": "Khóa Gemini API bị từ chối hoặc không có quyền tạo video.",
+    "quota": "Khóa Gemini đã hết hạn mức hoặc bị giới hạn tốc độ.",
+    "timeout": "Google không trả lời trong thời gian chờ.",
+    "busy": "Máy chủ của Google đang quá tải.",
+    "cli_failure": "Google từ chối yêu cầu tạo video.",
+}
 
 
 class VideoProvider:
@@ -267,188 +77,109 @@ class VideoProvider:
         raise NotImplementedError
 
 
-class GoogleVeoProvider(VideoProvider):
-    """Google Veo REST API (`:predictLongRunning` + operation polling + safe video download)."""
+class OmniVideoProvider(VideoProvider):
+    """Gemini Omni Flash through the Interactions API."""
 
-    provider_id = "veo"
+    provider_id = "omni"
 
-    def __init__(
-        self,
-        *,
-        api_key: str | None = None,
-        model: str | None = None,
-        keys_dir: Path = KEYS_DIR,
-        budget: VideoBudgetLedger | None = None,
-        poll_interval_sec: float = 5.0,
-        timeout_sec: float = 240.0,
-        http_request: Callable[..., tuple[int, dict[str, str], bytes]] = _default_https_request,
-        sleep_fn: Callable[[float], None] = time.sleep,
-    ) -> None:
-        loaded_key, loaded_model = load_gemini_video_config(keys_dir)
-        self.api_key = (api_key if api_key is not None else loaded_key).strip()
-        self.model = (model if model is not None else loaded_model).strip()
-        self.budget = budget if budget is not None else VideoBudgetLedger()
-        self.poll_interval_sec = max(0.05, float(poll_interval_sec))
-        self.timeout_sec = max(5.0, float(timeout_sec))
-        self._http = http_request
-        self._sleep = sleep_fn
-
-    def _extract_video_payload(self, operation_data: dict) -> tuple[str | None, bytes | None]:
-        response = operation_data.get("response")
-        if not isinstance(response, dict):
-            return None, None
-        # Shape 1: generateVideoResponse.generatedSamples[].video.{uri,bytesBase64Encoded}
-        gvr = response.get("generateVideoResponse")
-        if isinstance(gvr, dict):
-            filtered = gvr.get("raiMediaFilteredReasons")
-            if filtered:
-                raise VideoProviderError("safety_blocked", f"Veo chặn nội dung do bộ lọc an toàn: {filtered[0]}")
-            samples = gvr.get("generatedSamples")
-            if isinstance(samples, list) and samples:
-                video = samples[0].get("video") if isinstance(samples[0], dict) else None
-                if isinstance(video, dict):
-                    return self._parse_video_obj(video)
-        # Shape 2: generatedVideos[].video.{uri,bytesBase64Encoded}
-        videos = response.get("generatedVideos")
-        if isinstance(videos, list) and videos:
-            video = videos[0].get("video") if isinstance(videos[0], dict) else None
-            if isinstance(video, dict):
-                return self._parse_video_obj(video)
-        return None, None
+    def __init__(self, *, poll_sec: float = 3.0) -> None:
+        self.poll_sec = poll_sec
 
     @staticmethod
-    def _parse_video_obj(video: dict) -> tuple[str | None, bytes | None]:
-        b64 = video.get("bytesBase64Encoded")
-        if isinstance(b64, str) and b64:
-            try:
-                return None, base64.b64decode(b64, validate=True)
-            except ValueError as exc:
-                raise VideoProviderError("provider_error", f"Dữ liệu base64 video không hợp lệ: {exc}") from None
-        uri = video.get("uri")
-        if isinstance(uri, str) and uri.strip():
-            return uri.strip(), None
-        return None, None
+    def _key() -> str:
+        try:
+            return json.loads((paid.KEYS / "gemini.json").read_text("ascii"))["key"]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise VideoProviderError("auth", "Chưa kết nối Gemini API Key ở AI & Provider.") from None
 
-    def _download_uri(self, uri: str) -> bytes:
-        current = uri
-        for _ in range(3):  # Follow at most 2 safe redirects within ALLOWED_DOWNLOAD_HOSTS
-            parsed = urlsplit(current)
-            if parsed.scheme != "https" or (parsed.hostname or "").lower() not in ALLOWED_DOWNLOAD_HOSTS:
-                raise VideoProviderError("provider_error", "Đường dẫn tải video không thuộc tên miền Google được phép.")
-            path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
-            headers = {"x-goog-api-key": self.api_key} if (parsed.hostname or "").lower() == GEMINI_API_HOST else {}
-            status, resp_headers, raw = self._http(
-                parsed.hostname.lower(), "GET", path, headers, None, 90, MAX_VIDEO_BYTES
-            )
-            if status in (301, 302, 303, 307, 308) and resp_headers.get("location"):
-                current = resp_headers["location"]
-                continue
-            if status != 200:
-                raise _classify_http_error(status, raw)
-            if not raw:
-                raise VideoProviderError("provider_error", "Tệp video tải từ Veo bị rỗng.")
-            return raw
-        raise VideoProviderError("provider_error", "Quá số lần chuyển hướng khi tải video từ Veo.")
+    @staticmethod
+    def _get(path: str, key: str, limit: int) -> bytes:
+        connection = http.client.HTTPSConnection(HOST, timeout=90)
+        try:
+            connection.request("GET", path, headers={"x-goog-api-key": key})
+            response = connection.getresponse()
+            raw = response.read(limit + 1)
+        finally:
+            connection.close()
+        if response.status != 200 or len(raw) > limit:
+            raise VideoProviderError("provider_error", f"Không tải được video từ Google (HTTP {response.status}).")
+        return raw
+
+    def _fetch(self, uri: str, key: str) -> bytes:
+        """The key goes to Google's API host only, and the path is rebuilt from the file name."""
+        parts = urlsplit(uri)
+        found = FILE_RE.fullmatch(parts.path)
+        if parts.scheme != "https" or parts.hostname != HOST or not found:
+            raise VideoProviderError("provider_error", "Đường dẫn tải video không thuộc Google.")
+        deadline = time.monotonic() + 120
+        while True:
+            state = json.loads(self._get(f"/v1beta/files/{found[1]}", key, 100_000)).get("state")
+            if state == "ACTIVE":
+                return self._get(f"/v1beta/files/{found[1]}:download?alt=media", key, MAX_VIDEO_BYTES)
+            if state == "FAILED" or time.monotonic() > deadline:
+                raise VideoProviderError("provider_error", "Google không xử lý xong tệp video.")
+            time.sleep(self.poll_sec)
+
+    def _ask(self, body: bytes, seconds: int, key: str) -> tuple[dict, float | None]:
+        """The finished interaction and what it cost. The cost is on the ledger whatever happens to the video later."""
+        connection = http.client.HTTPSConnection(HOST, timeout=MAKING)
+        try:
+            connection.connect()  # before anything is set aside: a network that is down costs nothing
+            call = spend.reserve_video(MODEL, len(body), seconds)
+            connection.request("POST", "/v1beta/interactions", body,
+                               {"x-goog-api-key": key, "Content-Type": "application/json"})
+            response = connection.getresponse()
+            raw = response.read(2 * MAX_VIDEO_BYTES)
+        finally:
+            connection.close()
+        if response.status != 200:
+            if response.status != 504:  # after a time-out nobody knows what was charged
+                spend.settle_video(call, 0)
+            raise VideoProviderError(code := paid.failure(response.status, raw), f"{PROBLEMS[code]} (HTTP {response.status})")
+        data = json.loads(raw)
+        usage = data.get("usage") or {}
+        by_kind = {row["modality"].lower(): row["tokens"] for row in usage.get("output_tokens_by_modality") or []}
+        if "video" not in by_kind:  # not told apart: the highest cost stays on the ledger
+            return data, None
+        text = (usage.get("total_output_tokens") or 0) - by_kind["video"] + (usage.get("total_thought_tokens") or 0)
+        usd = spend.video_cost(MODEL, usage.get("total_input_tokens") or 0, max(text, 0), by_kind["video"])
+        spend.settle_video(call, usd)
+        return data, usd
 
     def generate(self, request: VideoRequest, out_dir: Path, stop: threading.Event) -> VideoResult:
-        if not self.api_key:
-            raise VideoProviderError("auth", "Chưa cấu hình khóa Gemini API cho Google Veo.")
-        if not MODEL_ID_RE.fullmatch(self.model):
-            raise VideoProviderError("provider_error", f"Tên model Veo không hợp lệ: {self.model}")
         if stop.is_set():
-            raise VideoProviderError("timeout", "Đã dừng theo yêu cầu trước khi gọi Veo.")
-
-        duration = max(4, min(int(request.duration_sec), 8))
-        estimated = estimate_veo_cost(self.model, duration)
-        call_id = self.budget.reserve(self.provider_id, self.model, estimated)
-
-        parameters: dict[str, object] = {
-            "aspectRatio": request.aspect_ratio or "9:16",
-            "resolution": request.resolution or "720p",
-            "durationSeconds": duration,
-            "sampleCount": 1,
-        }
-        if request.negative_prompt.strip():
-            parameters["negativePrompt"] = request.negative_prompt.strip()[:500]
-        payload = json.dumps(
-            {"instances": [{"prompt": request.prompt.strip()}], "parameters": parameters},
-            ensure_ascii=False,
-        ).encode("utf-8")
-
-        settled = False
+            raise VideoProviderError("timeout", "Đã dừng theo yêu cầu trước khi tạo video.")
+        key = self._key()
+        seconds = max(4, min(int(request.duration_sec), 8))
+        prompt = request.prompt.strip()
+        if request.negative_prompt.strip():  # it has no field of its own in this API
+            prompt += f"\nDo not include: {request.negative_prompt.strip()[:500]}."
+        body = json.dumps({"model": MODEL, "input": prompt, "response_format": {
+            "type": "video", "aspect_ratio": request.aspect_ratio, "resolution": request.resolution,
+            "duration": f"{seconds}s", "delivery": "uri"}}, ensure_ascii=False).encode("utf-8")
         try:
-            status, _, raw = self._http(
-                GEMINI_API_HOST,
-                "POST",
-                f"/v1beta/models/{self.model}:predictLongRunning",
-                {"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                payload,
-                60,
-                2 * 1024 * 1024,
-            )
-            if status != 200:
-                if status != 504:
-                    self.budget.settle(call_id, None)
-                    settled = True
-                raise _classify_http_error(status, raw)
-
-            op_data = json.loads(raw.decode("utf-8"))
-            op_name = op_data.get("name") if isinstance(op_data, dict) else None
-            if not isinstance(op_name, str) or not OPERATION_RE.fullmatch(op_name):
-                raise VideoProviderError("provider_error", "Veo không trả về mã operation hợp lệ.")
-
-            deadline = time.monotonic() + self.timeout_sec
-            while not op_data.get("done"):
-                if stop.is_set():
-                    raise VideoProviderError("timeout", "Đã dừng trong lúc chờ Veo hoàn tất video.")
-                if time.monotonic() >= deadline:
-                    raise VideoProviderError("timeout", "Quá thời gian chờ Google Veo tạo video.")
-                self._sleep(self.poll_interval_sec)
-                poll_path = f"/v1beta/{op_name.lstrip('/')}"
-                p_status, _, p_raw = self._http(
-                    GEMINI_API_HOST,
-                    "GET",
-                    poll_path,
-                    {"x-goog-api-key": self.api_key},
-                    None,
-                    30,
-                    MAX_VIDEO_BYTES,
-                )
-                if p_status != 200:
-                    raise _classify_http_error(p_status, p_raw)
-                op_data = json.loads(p_raw.decode("utf-8"))
-
-            if isinstance(op_data.get("error"), dict):
-                err_msg = str(op_data["error"].get("message") or "Veo trả về lỗi")
-                self.budget.settle(call_id, None)
-                settled = True
-                raise VideoProviderError("provider_error", err_msg[:300])
-
-            uri, inline_bytes = self._extract_video_payload(op_data)
-            video_bytes = inline_bytes if inline_bytes is not None else (self._download_uri(uri) if uri else None)
-            if not video_bytes:
-                raise VideoProviderError("provider_error", "Veo hoàn tất nhưng không có dữ liệu video trong phản hồi.")
-
-            out_dir = Path(out_dir)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_path = out_dir / "veo-raw.mp4"
-            out_path.write_bytes(video_bytes)
-            self.budget.settle(call_id, estimated)
-            settled = True
-            return VideoResult(
-                video_path=out_path,
-                duration_sec=float(duration),
-                provider=self.provider_id,
-                model=self.model,
-                estimated_usd=estimated,
-                operation_name=op_name,
-            )
-        except VideoProviderError:
-            raise
-        except (ValueError, KeyError, TypeError, OSError) as exc:
-            if not settled:
-                self.budget.settle(call_id, None)
-            raise VideoProviderError("provider_error", f"Lỗi xử lý phản hồi Veo: {type(exc).__name__}") from None
+            data, usd = self._ask(body, seconds, key)
+            videos = [part for step in data.get("steps") or [] if step.get("type") == "model_output"
+                      for part in step.get("content") or [] if part.get("type") == "video"]
+            if not videos:
+                raise VideoProviderError("safety_blocked", f"Google không trả về video (trạng thái: {data.get('status')}), "
+                                         "thường do bộ lọc an toàn. Hãy sửa yêu cầu của chủ đề.")
+            video = videos[0]
+            raw = base64.b64decode(video["data"]) if video.get("data") else self._fetch(video["uri"], key)
+        except spend.Capped:
+            raise VideoProviderError("cap", "Đã chạm trần chi phí tháng của khóa Gemini nên chưa tạo video.") from None
+        except TimeoutError:
+            raise VideoProviderError("timeout", PROBLEMS["timeout"]) from None
+        except (OSError, http.client.HTTPException, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise VideoProviderError("provider_error", f"Lỗi khi tạo video: {type(error).__name__}") from None
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / "omni-raw.mp4"
+        path.write_bytes(raw)
+        usage = data.get("usage") or {}
+        return VideoResult(video_path=path, duration_sec=float(seconds), provider=self.provider_id, model=MODEL, estimated_usd=usd,
+                           usage={"input_tokens": usage.get("total_input_tokens"),
+                                  "output_tokens": (usage.get("total_output_tokens") or 0) + (usage.get("total_thought_tokens") or 0)})
 
 
 class MockVideoProvider(VideoProvider):
@@ -456,7 +187,7 @@ class MockVideoProvider(VideoProvider):
 
     provider_id = "mock"
 
-    def __init__(self, *, model: str = "mock-veo-9x16", use_ffmpeg: bool = True) -> None:
+    def __init__(self, *, model: str = "mock-9x16", use_ffmpeg: bool = True) -> None:
         self.model = model
         self.use_ffmpeg = use_ffmpeg
 
@@ -504,13 +235,13 @@ class MockVideoProvider(VideoProvider):
 
 def get_provider(name: str, **kwargs) -> VideoProvider:
     key = (name or "").strip().lower()
-    if key == "veo":
-        return GoogleVeoProvider(**kwargs)
+    if key == "omni":
+        return OmniVideoProvider(**kwargs)
     if key == "mock":
         return MockVideoProvider(**kwargs)
     if key in ("kling", "seedance"):
         raise VideoProviderError(
             "not_configured",
-            f"Adapter '{key}' đã có slot kiến trúc nhưng chưa kích hoạt ở giai đoạn này (hiện dùng 'veo' hoặc 'mock').",
+            f"Adapter '{key}' đã có slot kiến trúc nhưng chưa kích hoạt ở giai đoạn này (hiện dùng 'omni' hoặc 'mock').",
         )
     raise VideoProviderError("not_configured", f"Provider video không hỗ trợ: {name}")

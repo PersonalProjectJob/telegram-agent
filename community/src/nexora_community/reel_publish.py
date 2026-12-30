@@ -10,7 +10,6 @@ Invariants:
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from contextlib import contextmanager
@@ -18,20 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import paths
-
-DEFAULT_SELECTORS = {
-    "reels_nav_names": ["Reels", "Create Reel", "New Reel"],
-    "create_post_triggers": ["What would you like to share?", "Create post", "Create Reel", "Upload Reel", "New Reel"],
-    "more_options_names": ["Open more post options", "Add to your post"],
-    "reel_option_names": ["Reel", "Reels", "Video", "Short video"],
-    "file_input_css": 'input[type="file"][accept*="video"], input[type="file"]',
-    "title_input_names": ["Title", "Reel title", "Tiêu đề"],
-    "caption_input_names": ["Write a caption", "Caption", "Description", "What would you like to share?", "Mô tả"],
-    "publish_button_names": ["Post", "Publish", "Share Reel", "Đăng"],
-    "error_alert_css": '[role="alert"], .error-message, [data-error="true"]',
-    "reel_card_link_css": 'a[href*="/reel"], a[href^="/p/"]',
-}
+REELS = re.compile(r"https://api\.nexoratouch\.com/api/v1/community/reels(?:\?.*)?")
 
 STEP_SLOW_MS = {
     "open_community": 8000,
@@ -73,28 +59,6 @@ class PublishOutcome:
     published_url: str = ""
     ux_report: dict = field(default_factory=dict)
     proof_path: Path | None = None
-
-
-def load_ui_selectors(prod_dir: Path | None = None) -> dict:
-    """Load default end-user UI labels/selectors merged with optional `reel-ui-selectors.json` override."""
-    cfg = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULT_SELECTORS.items()}
-    base = Path(prod_dir) if prod_dir is not None else paths.prod_dir()
-    override = base / "reel-ui-selectors.json"
-    if not override.is_file() or override.is_symlink():
-        return cfg
-    try:
-        raw = json.loads(override.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return cfg
-    if not isinstance(raw, dict):
-        return cfg
-    for key, default_val in DEFAULT_SELECTORS.items():
-        val = raw.get(key)
-        if isinstance(default_val, list) and isinstance(val, list) and all(isinstance(x, str) and x.strip() for x in val):
-            cfg[key] = [x.strip()[:120] for x in val[:10]]
-        elif isinstance(default_val, str) and isinstance(val, str) and val.strip():
-            cfg[key] = val.strip()[:300]
-    return cfg
 
 
 def compose_caption_text(reel: dict) -> str:
@@ -225,82 +189,36 @@ class UXBugProbe:
         }
 
 
-def _first_visible(scope, role: str, names: list[str]):
-    for name in names:
-        loc = scope.get_by_role(role, name=re.compile(rf"^{re.escape(name)}$", re.I)).first
-        try:
-            if loc.count() and loc.is_visible():
-                return loc
-        except Exception:
-            continue
-    return None
+def _items(value):
+    """Every object in an answer of Nexora, whatever it is wrapped in."""
+    if isinstance(value, dict):
+        yield value
+    for child in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+        yield from _items(child)
 
 
-def _open_composer(page, selectors: dict) -> None:
-    """Navigate into the Reel creation UI strictly by clicking visible end-user controls."""
-    # Path A: direct Reels / Create Reel navigation button
-    nav_btn = _first_visible(page, "button", selectors["reels_nav_names"]) or _first_visible(page, "link", selectors["reels_nav_names"])
-    if nav_btn is not None:
-        nav_btn.click(timeout=6000)
-        # Some pages show a second "Create Reel" / "Upload" button after opening the Reels tab
-        if not page.locator(selectors["file_input_css"]).count():
-            create_btn = _first_visible(page, "button", selectors["create_post_triggers"])
-            if create_btn is not None:
-                create_btn.click(timeout=6000)
-        if page.locator(selectors["file_input_css"]).count():
-            return
-
-    # Path B: Create Post trigger -> optional "more options" -> Reel/Video option
-    trigger = _first_visible(page, "button", selectors["create_post_triggers"])
-    if trigger is None:
-        raise RuntimeError("Không tìm thấy nút tạo Reel hoặc tạo bài viết trên giao diện Community.")
-    trigger.click(timeout=6000)
-    if page.locator(selectors["file_input_css"]).count():
-        return
-    more = _first_visible(page, "button", selectors["more_options_names"])
-    if more is not None:
-        more.click(timeout=5000)
-    reel_opt = _first_visible(page, "button", selectors["reel_option_names"])
-    if reel_opt is not None:
-        reel_opt.click(timeout=5000)
-    if not page.locator(selectors["file_input_css"]).count():
-        raise RuntimeError("Đã mở khung tạo bài nhưng không tìm thấy ô tải video Reel trên giao diện.")
+def _is_reels(response, method: str) -> bool:
+    return response.request.method == method and bool(REELS.fullmatch(response.url))
 
 
-def _check_ui_error_banner(page, selectors: dict) -> str:
+def _posted_id(response) -> str:
     try:
-        alerts = page.locator(selectors["error_alert_css"])
-        for idx in range(min(alerts.count(), 3)):
-            node = alerts.nth(idx)
-            if node.is_visible():
-                text = " ".join((node.inner_text(timeout=1500) or "").split())
-                if text:
-                    return text[:220]
-    except Exception:
-        pass
+        return next((str(item["id"]) for item in _items(response.json()) if item.get("id")), "")
+    except Exception:  # noqa: BLE001 - the page may already have moved on; the Reels page decides then
+        return ""
+
+
+def _listed(page, url: str, posted: str, caption: str) -> str:
+    """The id of the new Reel in the list that the Reels page loads by itself, or ''."""
+    same = lambda text: " ".join(str(text or "").split())
+    for wait in (0, 5000, 10000):  # Nexora may still be preparing the video
+        page.wait_for_timeout(wait)
+        with page.expect_response(lambda response: _is_reels(response, "GET"), timeout=20000) as received:
+            page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        for item in _items(received.value.json()):
+            if item.get("id") and (str(item["id"]) == posted if posted else same(item.get("caption")) == same(caption)):
+                return str(item["id"])
     return ""
-
-
-def _extract_published_link(page, selectors: dict, snippet: str, origin: str) -> tuple[str, str]:
-    """Find the published Reel/post link after reloading, purely from the visible DOM."""
-    try:
-        articles = page.get_by_role("article")
-        for idx in range(min(articles.count(), 10)):
-            card = articles.nth(idx)
-            text = card.inner_text(timeout=2000)
-            if snippet and snippet not in text:
-                continue
-            links = card.locator(selectors["reel_card_link_css"])
-            if links.count():
-                href = links.first.get_attribute("href") or ""
-                if href:
-                    full_url = href if href.startswith("http") else origin.rstrip("/") + href
-                    pub_id = href.rstrip("/").rsplit("/", 1)[-1]
-                    return pub_id, full_url
-            return "", page.url
-    except Exception:
-        pass
-    return "", ""
 
 
 def _safe_screenshot(page, path: Path) -> Path | None:
@@ -319,13 +237,10 @@ def publish_reel_as_enduser(
     work_dir: Path,
     *,
     browser=None,
-    prod_dir: Path | None = None,
-    selectors: dict | None = None,
 ) -> PublishOutcome:
     """Publish one Admin-approved Reel strictly via end-user Playwright UI + UX/Bug Probe."""
     from . import rotation, runner as prod, signin
 
-    ui = selectors if selectors is not None else load_ui_selectors(prod_dir)
     probe = UXBugProbe()
     submitted = False
     current_step = "open_community"
@@ -344,7 +259,6 @@ def publish_reel_as_enduser(
             page = context.new_page()
             probe.attach(page)
             try:
-                # Step 1: Open Community & verify identity
                 current_step = "open_community"
                 with probe.step(current_step):
                     if prod.guard(25):
@@ -359,67 +273,51 @@ def publish_reel_as_enduser(
                         page.goto(prod.ORIGIN + prod.account_route(account), wait_until="domcontentloaded", timeout=20000)
                         prod.feed(page, account)
 
-                # Step 2: Open Reel composer as end-user
                 current_step = "open_reel_composer"
                 with probe.step(current_step):
-                    _open_composer(page, ui)
+                    page.get_by_role("button", name="Reel", exact=True).first.click(timeout=8000)
+                    dialog = page.get_by_role("dialog").filter(has=page.get_by_text("Create Reel", exact=True)).last
+                    dialog.wait_for(state="visible", timeout=8000)
 
-                # Step 3: Attach local verified video.mp4 via real file input
                 current_step = "attach_video"
+                post = dialog.get_by_role("button", name="Post", exact=True)
                 with probe.step(current_step):
-                    file_input = page.locator(ui["file_input_css"]).first
-                    file_input.set_input_files(str(video_path))
-                    ui_err = _check_ui_error_banner(page, ui)
-                    if ui_err:
-                        raise RuntimeError(f"Giao diện báo lỗi khi chọn video: {ui_err}")
+                    dialog.locator('input[type="file"]').set_input_files(str(video_path))
 
-                # Step 4: Wait for video preview / upload readiness in composer
                 current_step = "wait_video_preview"
                 with probe.step(current_step):
-                    preview = page.locator("video").first
-                    preview.wait_for(state="visible", timeout=35000)
-                    ui_err = _check_ui_error_banner(page, ui)
-                    if ui_err:
-                        raise RuntimeError(f"Giao diện báo lỗi khi xử lý video: {ui_err}")
+                    # The page also plays a mascot video, so only the one in the dialog counts.
+                    dialog.get_by_label("Selected video").wait_for(state="visible", timeout=35000)
 
-                # Step 5: Fill title & caption like an end-user
                 current_step = "fill_caption"
-                caption_full = compose_caption_text(reel)
+                caption = compose_caption_text(reel)
                 with probe.step(current_step):
-                    title_box = _first_visible(page, "textbox", ui["title_input_names"])
-                    if title_box is not None and reel.get("title"):
-                        title_box.fill(reel["title"])
-                    cap_box = _first_visible(page, "textbox", ui["caption_input_names"])
-                    if cap_box is None:
-                        cap_box = page.locator("textarea, [contenteditable='true']").first
-                    cap_box.fill(caption_full)
+                    box = dialog.locator("textarea")
+                    box.fill(caption)
+                    if box.input_value() != caption:
+                        raise RuntimeError("Ô caption không nhận đủ nội dung.")
 
-                # Step 6: Guard check -> Click Publish as end-user
                 current_step = "click_publish"
                 with probe.step(current_step):
                     if prod.guard(15):
                         raise ReelDeferred("Source Mirror đang giữ khóa trước khi bấm Đăng Reel.")
-                    publish_btn = _first_visible(page, "button", ui["publish_button_names"])
-                    if publish_btn is None or not publish_btn.is_enabled():
-                        raise RuntimeError("Nút Đăng Reel không khả dụng hoặc đang bị khóa.")
-                    submitted = True
-                    publish_btn.click(timeout=8000)
-                    # Wait for natural UI reaction: dialog closes or button becomes hidden/disabled
-                    try:
-                        publish_btn.wait_for(state="hidden", timeout=20000)
-                    except Exception:
-                        if publish_btn.is_enabled():
-                            probe.warn("Sau khi bấm Đăng, nút Đăng vẫn bật (nguy cơ double-submit UX).")
+                    if not post.is_enabled():
+                        raise RuntimeError("Nút Post trong khung Create Reel đang bị khóa.")
+                    with page.expect_response(lambda response: _is_reels(response, "POST"), timeout=150000) as received:
+                        submitted = True
+                        post.click(timeout=8000)  # the page uploads the video first
+                    answer = received.value
+                    if 400 <= answer.status < 500:  # refused, so nothing was posted
+                        submitted = False
+                        raise RuntimeError(f"Nexora từ chối Reel (HTTP {answer.status}).")
+                    posted = _posted_id(answer) if answer.ok else ""
 
-                # Step 7: Reload & verify published Reel appears for this DNA
                 current_step = "verify_after_reload"
-                snippet = (reel.get("title") or reel.get("caption") or "").strip()[:40]
                 with probe.step(current_step):
-                    page.reload(wait_until="domcontentloaded", timeout=20000)
-                    prod.verify_identity(page, account)
-                    pub_id, pub_url = _extract_published_link(page, ui, snippet, prod.ORIGIN)
-                    if not pub_url:
-                        raise RuntimeError("Đã tải lại trang nhưng chưa thấy bài Reel vừa đăng hiển thị trên giao diện.")
+                    pub_url = prod.ORIGIN + "/community?tab=reels"
+                    pub_id = _listed(page, pub_url, posted, caption)
+                    if not pub_id:
+                        raise RuntimeError("Đã bấm Post nhưng chưa thấy Reel trong trang Reels." + (f" Mã Nexora trả về: {posted}." if posted else ""))
                     proof_path = _safe_screenshot(page, Path(work_dir) / "publish-proof.png")
 
                 return PublishOutcome(

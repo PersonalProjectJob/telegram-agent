@@ -142,6 +142,22 @@ const TopicsTab = (() => {
   }
 
   const link = (url) => el('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow' }, new URL(url).hostname.replace(/^www\./, ''));
+  /* The little Markdown a brief uses: bold, bullets and links. Everything else stays text. */
+  const inline = (line) => line.split(/(\*\*[^*]+\*\*|https?:\/\/[^\s<>")]+)/).map((part) => {
+    if (/^\*\*[^*]+\*\*$/.test(part)) return el('strong', null, part.slice(2, -2));
+    return /^https?:/.test(part) && URL.canParse(part) ? link(part) : part;
+  });
+  function markdown(text) {
+    const blocks = [];
+    for (const line of text.split('\n')) {
+      const item = /^\s*[-*]\s+(.*)/.exec(line);
+      if (item) {
+        if (blocks.at(-1)?.nodeName !== 'UL') blocks.push(el('ul'));
+        blocks.at(-1).append(el('li', null, inline(item[1])));
+      } else if (line.trim()) blocks.push(el('p', null, inline(line.replace(/^#+\s+/, ''))));
+    }
+    return blocks;
+  }
   /* The owner's topics (post or video) that still wait for the first search. */
   const seeking = (topic) => ['post', 'video'].includes(topic.kind) && topic.state === 'approved' && !topic.trend && !topic.full && !topic.expired
     && !topic.facts.length && !topic.trouble;
@@ -187,7 +203,8 @@ const TopicsTab = (() => {
           button('Sửa', () => editTopic(topic)),
           proposed ? button('Từ chối', refuseTopic(topic), 'danger') : button('Xóa', () => askConfirm('Xóa chủ đề', `Xóa "${topic.title}"? Các ${isVideo ? 'video Reel' : 'bài'} đang chờ của chủ đề này sẽ bị hủy. Nội dung đã đăng vẫn còn trên Nexora.`, 'Xóa', true,
             () => attempt(`topics/${topic.id}`, 'DELETE', {}, 'Đã xóa chủ đề.')), 'danger'))),
-      topic.brief ? el('p', { class: 'topic-text', dir: 'auto' }, topic.brief) : null,
+      topic.brief ? el('div', { class: 'topic-brief', dir: 'auto' },
+        el('b', null, 'Yêu cầu giao cho Agent'), el('span', { class: 'hint' }, ' (không phải bài sẽ đăng)'), markdown(topic.brief)) : null,
       sources(topic));
   }
 
@@ -287,6 +304,8 @@ const TopicsTab = (() => {
     clearTimeout(timer);
     timer = setTimeout(async () => {
       if (state.tab !== 'topics' || left <= 0) return;
+      // Drawing the page again would take the field away from under the owner's hands.
+      if ($('tab-panel').contains(document.activeElement) && document.activeElement.matches('input:not([type="checkbox"]), select, textarea')) return follow(since, left);
       try {
         const fresh = await apiJson('/api/community/topics');
         if (state.tab !== 'topics' || !fresh) return;

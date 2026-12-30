@@ -1,4 +1,4 @@
-"""Hybrid Reel Studio: Agent scriptwriting + content moderation + Google Veo video + FFmpeg post-process.
+"""Hybrid Reel Studio: Agent scriptwriting + content moderation + video model + FFmpeg post-process.
 
 Every produced Reel stops at `pending_review` in local `ReelStore` for Admin approval on Bot Hub.
 """
@@ -87,7 +87,7 @@ def build_script_prompt(
         "`hook_text` (tối đa 70 ký tự, có thể rỗng) bằng đúng ngôn ngữ đó, giữ giọng tự nhiên của DNA, không bịa trải nghiệm.\n"
         "- Tạo mảng `subtitles` (0–6 câu ngắn bám sát nội dung video và đúng `subtitle_language`), mỗi phần tử gồm "
         "`start` (giây), `end` (giây), `text` (tối đa 120 ký tự) để dùng làm phụ đề theo nội dung video.\n"
-        "Yêu cầu `video_prompt` (tiếng Anh, 20–1200 ký tự) cho mô hình Google Veo:\n"
+        "Yêu cầu `video_prompt` (tiếng Anh, 20–1200 ký tự) cho mô hình tạo video:\n"
         "- Mô tả rõ khung dọc 9:16, chủ thể, thao tác, ánh sáng, âm thanh/lời thoại (đúng ngôn ngữ yêu cầu nếu có) và "
         "chỉ dẫn phụ đề khớp nội dung video nếu Owner yêu cầu hiển thị trực tiếp, không watermark/logo lạ.\n"
         "- `duration_sec` là số nguyên từ 4 đến 8 (giây).\n"
@@ -252,6 +252,24 @@ def plan_and_queue_reel(
     }
 
 
+def _make(provider, request, folder: Path, stop: threading.Event, dna: str) -> reel_providers.VideoResult:
+    """One video, recorded for the cost page of Bot Hub when it was paid for."""
+    attempt = None
+    if agy.USAGE and provider.provider_id == "omni":
+        attempt = agy.USAGE.attempt("video", {"vendor": "gemini", "model": reel_providers.MODEL}, dna)
+    outcome = "error"
+    try:
+        made = provider.generate(request, folder, stop)
+        if attempt:
+            attempt.observe({"usage": made.usage})
+            attempt.row["cost"] = made.estimated_usd
+        outcome = "ok"
+        return made
+    finally:
+        if attempt:
+            attempt.finish(outcome)
+
+
 def process_next_queued_reel(
     roster: list[dict],
     store: ReelStore,
@@ -332,9 +350,8 @@ def process_next_queued_reel(
                 aspect_ratio="9:16",
                 resolution="720p",
                 negative_prompt=script["negative_prompt"],
-                generate_audio=True,
             )
-            generated = video_provider.generate(video_req, work_dir / "raw", event)
+            generated = _make(video_provider, video_req, work_dir / "raw", event, account["dna"])
             processed = reel_media.postprocess_reel(
                 generated.video_path,
                 work_dir / "out",
@@ -388,11 +405,11 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd.add_argument("--roster", type=Path)
 
     gen_cmd = sub.add_parser("generate", help="Generate video for 1 queued Reel draft into pending_review")
-    gen_cmd.add_argument("--provider", choices=("veo", "kling", "seedance", "mock"))
+    gen_cmd.add_argument("--provider", choices=("omni", "kling", "seedance", "mock"))
     gen_cmd.add_argument("--roster", type=Path)
 
     run_cmd = sub.add_parser("run", help="Plan (if needed), generate 1 Reel draft, and prune expired media")
-    run_cmd.add_argument("--provider", choices=("veo", "kling", "seedance", "mock"))
+    run_cmd.add_argument("--provider", choices=("omni", "kling", "seedance", "mock"))
     run_cmd.add_argument("--force", action="store_true")
     run_cmd.add_argument("--roster", type=Path)
 

@@ -35,7 +35,7 @@ def rates(model: str, ts: float) -> tuple[tuple, str] | None:
 def price(row: dict) -> dict:
     mode = "api" if row["provider"] in spend.VENDORS else "oauth_equivalent"
     if row.get("cost") is not None:
-        return dict(cost_usd=row["cost"], price_version="Claude CLI", billing_mode=mode)
+        return dict(cost_usd=row["cost"], price_version="Claude CLI" if row["provider"] == "claude" else spend.VERSION, billing_mode=mode)
     found = rates(row["model"], row["ts"])
     if not found or None in (row["input"], row["output"]):
         return dict(cost_usd=None, price_version=None, billing_mode=mode)
@@ -57,7 +57,7 @@ def read(line: str, service: str) -> dict | None:
         if row["dna"] is not None:
             dna_id(row["dna"])
         cost = raw.get("cost")
-        if (row["service"] != service or row["task"] not in (*TASKS[service], "plan", "trends") or row["result"] not in ("ok", "error", "timeout")
+        if (row["service"] != service or row["task"] not in (*TASKS[service], "plan", "trends", "video") or row["result"] not in ("ok", "error", "timeout")
                 or type(row["ts"]) not in (int, float) or type(row["ms"]) is not int
                 or any(row[key] is not None and (type(row[key]) is not int or row[key] < 0) for key in COUNTS)
                 or cost is not None and (type(cost) not in (int, float) or cost < 0)

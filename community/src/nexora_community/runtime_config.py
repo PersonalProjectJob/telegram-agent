@@ -10,7 +10,7 @@ from uuid import UUID
 from . import paths
 
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
-REEL_VIDEO_PROVIDERS = ("veo", "kling", "seedance", "mock")
+REEL_VIDEO_PROVIDERS = ("omni", "kling", "seedance", "mock")
 
 DEFAULTS = {
     "parallel": 5,
@@ -28,7 +28,7 @@ DEFAULTS = {
     "reel_max_pending": 5,
     "reel_max_per_day": 2,
     "reel_storage_limit_mb": 5120,
-    "reel_video_provider": "veo",
+    "reel_video_provider": "omni",
 }
 
 BOUNDS = {
