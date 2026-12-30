@@ -466,6 +466,12 @@ def claim(folder, key, title, text, images, now=None) -> str:
         return reason
 
 
+def refused(folder, key, note) -> None:
+    """Nexora's own form held the post back, so nothing was sent. It takes no place in the day and the owner may approve it again."""
+    with _Write(folder) as db:
+        db.execute("UPDATE posts SET state='failed', sent=NULL, note=? WHERE id=? AND state='sending'", (str(note)[:NOTE], key))
+
+
 def settle(folder, key, status) -> None:
     """What became of a post, from the status of its persona."""
     with _Write(folder) as db:
