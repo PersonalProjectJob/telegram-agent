@@ -2,9 +2,10 @@
 Bộ tiêu chuẩn này được nhúng trực tiếp vào prompt ngay từ đầu khi Agent soạn kịch bản và prompt tạo video. Admin là người xem trước và chốt duyệt cuối trên Bot Hub.
 
 # Tiêu chuẩn hình ảnh & bố cục 9:16
-- Khung hình dọc 9:16 rõ nét, ánh sáng tự nhiên, bối cảnh tiệm nail sạch gọn.
-- Bàn tay, ngón tay, móng tay và dụng cụ (cọ, chai gel, đèn hơ) tự nhiên, không bị biến dạng hay thừa ngón.
-- Tập trung cận cảnh vào thao tác, bộ móng hoặc góc làm việc thực tế; tránh cảnh giả trân hoặc quá xa chủ thể.
+- Chủ thể và bối cảnh theo đúng chủ đề và yêu cầu của Owner. Chỉ quay tiệm nail, bộ móng, dụng cụ nail khi chủ đề nói về nghề nail; không gắn nail vào chủ đề khác.
+- Khung hình dọc 9:16 rõ nét, ánh sáng tự nhiên, bối cảnh sạch gọn, có một chủ thể chính rõ ràng.
+- Người, bàn tay, ngón tay và đồ vật tự nhiên, không bị biến dạng hay thừa ngón.
+- Ưu tiên cận cảnh hành động hoặc chi tiết chính; tránh cảnh giả trân hoặc quá xa chủ thể.
 - Tuyệt đối không dính watermark hoặc logo lạ.
 
 # Phụ đề & đa ngôn ngữ theo yêu cầu Owner

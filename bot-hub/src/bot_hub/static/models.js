@@ -67,16 +67,19 @@ const BotModels = (() => {
       search,rail,el('div',{class:'model-models'},count,list,hint),
       el('div',{class:'model-pop-foot'},effortRow,button('Xong',()=>close(true))));
 
-    const blocked=(name,model)=>!task().vendors.includes(name) || Boolean(task().only?.[name] && !task().only[name].includes(model));
+    const blocked=(name,model)=>!task().vendors.includes(name) || Boolean(task().media && !task().media.includes(model)) || Boolean(task().only?.[name] && !task().only[name].includes(model));
     // A choice of a vendor without a list, or one typed by hand, still gets every level.
     const levelsOf=(name,model)=>{
+      if (task().media) return [];
       const found=data.vendors.find(v=>v.id===name)?.models.find(m=>m.id===model);
       const efforts=found ? found.efforts : name==='deepseek' || name==='agy' && /-(low|medium|high|xhigh|max)$/.test(model) ? [] : name==='gemini' ? ['low','medium','high'] : ['low','medium','high','xhigh','max'];
       return efforts.length ? ['',...efforts] : [];
     };
     const linked=()=>data.vendors.filter(v=>v.state==='on').map(v=>v.id);
     function entries() {
-      const rows=data.vendors.filter(v=>v.state==='on').flatMap(v=>v.models.map(m=>({vendor:v.id,model:m.id})));
+      const media=task().media;
+      const rows=data.vendors.filter(v=>v.state==='on' && (!media || task().vendors.includes(v.id)))
+        .flatMap(v=>(media || v.models.map(m=>m.id)).map(model=>({vendor:v.id,model})));
       const ref=value();
       if (ref && !rows.some(row=>row.vendor===ref.vendor && row.model===ref.model)) {
         const first=rows.findIndex(row=>row.vendor===ref.vendor);
@@ -304,9 +307,9 @@ const BotModels = (() => {
       const action=(title,click,kind,off)=>{ const node=button(title,click,kind); node.disabled=busy || Boolean(off); return node; };
       return el('div',{class:'model-row'},
         el('div',{class:'model-about'},el('h3',null,task.title,' ',text(task.bot)),el('p',{class:'muted'},task.note)),
-        slot(task,0),slot(task,1),
+        slot(task,0),task.media ? el('div',{class:'model-field'}) : slot(task,1),
         el('div',{class:'model-foot'},results(task),el('div',{class:'agent-actions'},
-          action('Chạy thử',()=>send('trial',{task:task.id,refs}),'',!refs.length || twice(task) || refs.some(ref=>trialOf(task,ref)?.phase==='running')),
+          task.media ? null : action('Chạy thử',()=>send('trial',{task:task.id,refs}),'',!refs.length || twice(task) || refs.some(ref=>trialOf(task,ref)?.phase==='running')),
           draft ? action('Bỏ thay đổi',()=>discard([task.id]))
             : action('Quay về lần lưu trước',()=>send('restore',{task:task.id}),'',!task.previous))));
     };
@@ -322,6 +325,10 @@ const BotModels = (() => {
   async function load(fresh=false) {
     const seq=++request;
     clearTimeout(timer);
+    if (!data && !$('model-panel').firstChild) {
+      $('model-panel').replaceChildren(el('section',{class:'card ai-section'},skeleton('list','Đang tải model…')));
+      $('model-panel').hidden=false;
+    }
     let wait=0;
     try {
       const next=await apiJson('/api/models'+(fresh?'?fresh=1':''));

@@ -43,7 +43,14 @@ TASKS = {
                              "So các bản nháp với nhau và với luồng để tìm ý trùng."),
     "community.trends": ("Tìm xu hướng và nguồn", "Nexora Community", ("deepseek", "gemini"),
                          "Tìm trên web các xu hướng để gợi ý chủ đề, và nguồn cho chủ đề OWNER thêm. Chưa chọn thì dùng model của Soạn nội dung nếu model đó tìm được web."),
+    "community.reel": ("Kịch bản Reel", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
+                       "Viết kịch bản, caption, phụ đề và mô tả cảnh cho Reel. Chưa chọn thì dùng model của Soạn nội dung."),
+    "community.video": ("Tạo video Reel", "Nexora Community", ("gemini",),
+                        "Dựng video từ kịch bản, khoảng $0,07 mỗi giây, tính vào trần chi phí tháng của khóa Gemini. Chỉ hiện model đã có giá "
+                        "để giữ được trần. Không có chạy thử vì mỗi lần thử là một video trả tiền."),
 }
+# These draw instead of answering: their own list, one choice, no trial.
+MEDIA = {"community.video": ["gemini-omni-1.2-flash"]}
 # DeepSeek searches the web with this model alone; the others answer HTTP 400.
 ONLY = {task: {"deepseek": ["deepseek-flash"]} for task in ("deals.research", "community.trends")}
 # Claude Code has no list command. Its aliases always mean the newest model.
@@ -132,12 +139,19 @@ class BotModels:
                     or not isinstance(item.get("model"), str) or not MODEL.fullmatch(item["model"])
                     or not isinstance(item.get("effort", ""), str) or not EFFORT.fullmatch(item.get("effort", ""))):
                 raise AccountError(400, "Hãng, model hoặc mức suy luận không hợp lệ.")
+            if task in MEDIA:
+                if item["model"] not in MEDIA[task] or item["model"] not in spend.MEDIA:
+                    raise AccountError(400, f"{item['model']} không tạo được video hoặc chưa có giá.")
+                refs.append(dict(vendor=item["vendor"], model=item["model"], effort=""))
+                continue
             if item["model"] not in ONLY.get(task, {}).get(item["vendor"], [item["model"]]):
                 raise AccountError(400, f"{item['model']} không tìm được web nên không dùng được cho tác vụ này.")
             if item["vendor"] in spend.VENDORS and not spend.rates(item["model"], time.time()):
                 raise AccountError(400, f"Chưa có giá của {item['model']} nên không giữ được trần chi phí. Hãy chọn model khác.")
             refs.append(dict(vendor=item["vendor"], model=item["model"],
                              effort=level_of(item["vendor"], item["model"], item.get("effort", ""))))
+        if task in MEDIA and len(refs) > 1:
+            raise AccountError(400, "Tác vụ này chỉ có một model.")
         if len(refs) == 2 and refs[0] == refs[1]:
             raise AccountError(400, "Model dự phòng trùng model chính.")
         return refs
@@ -149,7 +163,9 @@ class BotModels:
         rows = [dict(vendor=row["vendor"], model=str(row.get("model") or ""),
                      effort=level_of(row["vendor"], str(row.get("model") or ""), str(row.get("effort") or "")))
                 for row in rows if isinstance(row, dict) and row.get("vendor") in TASKS[task][2]] if isinstance(rows, list) else []
-        if not rows and name == "plan":
+        if not rows and task in MEDIA:
+            return [dict(vendor=TASKS[task][2][0], model=MEDIA[task][0], effort="")]
+        if not rows and name in ("plan", "reel"):
             return self._saved("community.draft")
         if not rows and name == "trends":
             return [row for row in self._saved("community.draft") if row["vendor"] in TASKS[task][2]
@@ -184,7 +200,7 @@ class BotModels:
             if changed:
                 kept = _read_json(self.previous, {})
                 _atomic_write_json(self.previous, {**(kept if isinstance(kept, dict) else {}), **changed})
-            for task in sorted(wanted, key=("community.plan", "community.trends").__contains__):  # last: without their own choice they follow the draft
+            for task in sorted(wanted, key=("community.plan", "community.trends", "community.reel").__contains__):  # last: without their own choice they follow the draft
                 if wanted[task] != self._saved(task):
                     self._write(task, wanted[task])
         return wanted
@@ -236,7 +252,7 @@ class BotModels:
                                   if row["state"] != "missing" else [], accounts))
         with self.lock:
             kept = _read_json(self.previous, {})
-            tasks = [dict(id=task, title=title, bot=bot, note=note, vendors=vendors, only=ONLY.get(task, {}), refs=self._saved(task),
+            tasks = [dict(id=task, title=title, bot=bot, note=note, vendors=vendors, only=ONLY.get(task, {}), media=MEDIA.get(task), refs=self._saved(task),
                           optional=task.startswith("deals"), previous=isinstance(kept, dict) and task in kept)
                      for task, (title, bot, vendors, note) in TASKS.items() if task.split(".")[0] in self.files]
             trials = [dict(state, service=key[0], vendor=key[1], model=key[2], effort=key[3]) for key, state in self.trials.items()]
@@ -247,6 +263,8 @@ class BotModels:
 
     def trial(self, task: object, raw: object, done=lambda ok, message: None) -> None:
         service, _ = self._task(task)
+        if task in MEDIA:
+            raise AccountError(400, "Tác vụ này không có chạy thử vì mỗi lần thử là một video trả tiền.")
         refs = self._refs(task, raw)
         if not refs:
             raise AccountError(400, "Chọn model trước khi chạy thử.")

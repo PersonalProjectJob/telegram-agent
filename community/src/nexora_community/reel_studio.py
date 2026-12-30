@@ -178,7 +178,7 @@ def compose_script(
     llm_call: Callable[[str, threading.Event], object] | None = None,
 ) -> dict:
     prompt = build_script_prompt(account, topic, brief, angle, qc_rules=qc_rules, facts=facts, rejected=rejected)
-    caller = llm_call if llm_call is not None else (lambda p, s: agy.call(p, s, task="draft", dna=account["dna"]))
+    caller = llm_call if llm_call is not None else (lambda p, s: agy.call(p, s, task="reel", dna=account["dna"]))
     return validate_script(caller(prompt, stop))
 
 
@@ -256,7 +256,7 @@ def _make(provider, request, folder: Path, stop: threading.Event, dna: str) -> r
     """One video, recorded for the cost page of Bot Hub when it was paid for."""
     attempt = None
     if agy.USAGE and provider.provider_id == "omni":
-        attempt = agy.USAGE.attempt("video", {"vendor": "gemini", "model": reel_providers.MODEL}, dna)
+        attempt = agy.USAGE.attempt("video", {"vendor": "gemini", "model": provider.model}, dna)
     outcome = "error"
     try:
         made = provider.generate(request, folder, stop)

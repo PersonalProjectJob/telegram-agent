@@ -128,9 +128,44 @@ window.BotReels = (() => {
       imgNode);
   }
 
+  /* A player may fetch for itself, without the sign-in of the page, so its link carries a pass of its own.
+     When even that fails, the page fetches the file and hands it over. */
+  let playing = '';
+  function videoPlayer(el, detail) {
+    const wrap = el('div', { class: 'reel-player-wrap' });
+    const show = (src, failed) => {
+      const video = el('video', { controls: 'true', playsinline: 'true', preload: 'metadata', poster: detail.poster_url || null, src });
+      const cover = skeleton('media', 'Đang tải video…');
+      video.addEventListener('loadeddata', () => cover.remove(), { once: true });
+      video.addEventListener('loadedmetadata', () => setTimeout(() => cover.remove(), 1500), { once: true });  // some wait for Play
+      video.addEventListener('error', failed, { once: true });
+      wrap.replaceChildren(video, cover);
+    };
+    const start = () => show(detail.watch_url, fetched);
+    const fetched = async () => {
+      if (!wrap.isConnected) return;
+      URL.revokeObjectURL(playing);
+      try {
+        const response = await fetch(detail.video_url, { credentials: 'same-origin' });
+        if (!response.ok) throw new Error(response.status === 401 ? 'Phiên đăng nhập đã hết hạn. Hãy tải lại trang.' : `Máy chủ trả lỗi ${response.status}.`);
+        const file = await response.blob();
+        if (!wrap.isConnected) return;
+        playing = URL.createObjectURL(file);
+        show(playing, () => fail('Trình duyệt này không phát được video. Hãy bấm Tải video để xem.'));
+      } catch (error) { fail(error instanceof TypeError ? 'Mất kết nối khi tải video.' : error.message); }
+    };
+    const fail = (reason) => {
+      const again = el('button', { type: 'button', class: 'btn sm' }, 'Thử lại');
+      again.addEventListener('click', fetched);
+      wrap.replaceChildren(el('div', { class: 'reel-player-problem', role: 'alert' }, el('p', null, reason), again));
+    };
+    start();
+    return wrap;
+  }
+
   async function load(host, deps) {
     const { el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes, openVideoTopics } = deps;
-    host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải danh sách bản nháp Reel…'));
+    host.replaceChildren(skeleton('list', 'Đang tải danh sách bản nháp Reel…'));
 
     // Fields the owner types in are built once. Only the parts around them are drawn again.
     const chipsHost = el('div');
@@ -219,7 +254,7 @@ window.BotReels = (() => {
               el('p', { class: 'muted' }, 'Chọn một bản nháp Reel ở danh sách bên trái để xem trước video và duyệt.')));
             return;
           }
-          target.replaceChildren(el('div', { class: 'reel-detail' }, el('p', { class: 'muted' }, 'Đang tải chi tiết Reel…')));
+          target.replaceChildren(el('div', { class: 'reel-detail' }, skeleton('detail', 'Đang tải chi tiết Reel…')));
           try {
             const detail = await apiJson(`/api/community/reels/${encodeURIComponent(reelId)}`);
             if (!detail || ui.selected !== reelId) return;
@@ -227,14 +262,9 @@ window.BotReels = (() => {
             const editable = detail.status === 'pending_review';
 
             const player = detail.video_url
-              ? el('video', {
-                controls: 'true',
-                playsinline: 'true',
-                preload: 'metadata',
-                poster: detail.poster_url || null,
-                src: detail.video_url,
-              })
-              : el('p', { class: 'muted' }, detail.media_pruned ? 'Video đã được dọn tự động (giữ lịch sử).' : 'Chưa có file video.');
+              ? el('div', { class: 'reel-player' }, videoPlayer(el, detail),
+                el('a', { class: 'btn sm', href: detail.video_url, download: `${detail.id}.mp4` }, 'Tải video'))
+              : el('div', { class: 'reel-player-wrap' }, el('p', { class: 'muted' }, detail.media_pruned ? 'Video đã được dọn tự động (giữ lịch sử).' : 'Chưa có file video.'));
 
             const titleIn = el('input', { type: 'text', maxlength: '150', value: detail.title || '', disabled: editable ? null : 'true' });
             const capIn = el('textarea', { rows: '4', maxlength: '2000', disabled: editable ? null : 'true' });
@@ -326,7 +356,7 @@ window.BotReels = (() => {
                 el('span', { class: 'muted' }, `rev ${detail.revision}`)),
               detail.error_reason ? el('p', { class: 'error-text' }, `Lỗi: ${detail.error_reason}`) : null,
               el('div', { class: 'reel-stage' },
-                el('div', { class: 'reel-player-wrap' }, player),
+                player,
                 el('div', { class: 'reel-facts' },
                   el('div', { class: 'reel-kv' },
                     el('div', null, el('span', null, 'Provider / Model'), el('strong', null, `${detail.provider || '—'} · ${detail.model || '—'}`)),

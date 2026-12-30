@@ -266,3 +266,9 @@
   max-width: 420px;
   width: min(420px, calc(100vw - 32px));
 }
+
+.reel-player { display: grid; gap: var(--sp-2); justify-items: center; }
+.reel-player > .reel-player-wrap { width: 100%; }
+.reel-player-problem { padding: var(--sp-3); text-align: center; color: #e6ebf5; }
+.reel-player-wrap { position: relative; }
+.reel-player-wrap > .skeleton { position: absolute; inset: 0; pointer-events: none; background: #090d16; }

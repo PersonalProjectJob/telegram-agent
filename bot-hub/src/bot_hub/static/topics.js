@@ -415,7 +415,7 @@ const TopicsTab = (() => {
 
   async function load() {
     const host = $('tab-panel');
-    host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải chủ đề…'));
+    host.replaceChildren(skeleton('cards', 'Đang tải chủ đề…'));
     try {
       const fresh = await apiJson('/api/community/topics');
       if (state.tab !== 'topics' || !fresh) return;

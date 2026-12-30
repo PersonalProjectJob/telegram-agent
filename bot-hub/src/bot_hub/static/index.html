@@ -82,7 +82,13 @@
       <button type="submit" class="btn primary">Đăng nhập</button>
     </form>
 
-    <p id="startup" class="startup">Đang tải…</p>
+    <div id="startup" class="startup" role="status">
+      <span class="sr">Đang tải…</span>
+      <div class="sk-startup" aria-hidden="true">
+        <div class="sk-parts"><span class="sk sk-input"></span><span class="sk sk-block"></span><span class="sk sk-block"></span></div>
+        <div class="sk-parts"><span class="sk sk-title"></span><span class="sk sk-line"></span><span class="sk sk-short"></span><span class="sk sk-block"></span><span class="sk sk-block"></span></div>
+      </div>
+    </div>
 
     <main id="main" tabindex="-1" hidden>
       <div class="column">

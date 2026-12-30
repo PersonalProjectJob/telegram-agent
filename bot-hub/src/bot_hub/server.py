@@ -53,7 +53,7 @@ ASSETS = {
 }
 SECURITY_HEADERS = (
     ("Content-Security-Policy",
-     "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"),
+     "default-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
@@ -84,6 +84,7 @@ class HubServer(ThreadingHTTPServer):
                 raise ConfigError("password file is missing or unreadable; run set-password first")
         elif not is_loopback(host):
             raise ConfigError("a non-loopback bind needs password_file")
+        self.passes = auth.Passes()
         self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         self.config = config
         self.started_at = time.monotonic()
@@ -241,6 +242,8 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
+                if self.connection in self.server.open:  # a long file may take its time as long as it moves
+                    self.server.open[self.connection] = time.monotonic()
 
     def _json(self, code: int, payload: object, extra=()) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -432,7 +435,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (STATIC / name).read_bytes(), content_type)
         if not url.path.startswith("/api/"):
             return self._error(404, "Không tìm thấy.")
-        if not self._signed_in():
+        watching = url.path.endswith("/video") and self.server.passes.valid(url.path, (parse_qs(url.query).get("pass") or [""])[0])
+        if not self._signed_in() and not watching:
             return self._error(401, "Cần đăng nhập.")
         if url.path in ("/api/ai/resources","/api/ai/costs"):
             if (len(self.headers.get_all("Origin",[])) > 1 or self.headers.get("Origin") and not self._origin_ok()
@@ -563,7 +567,10 @@ class Handler(BaseHTTPRequestHandler):
             parts = [unquote(p) for p in rest.split("/") if p]
             try:
                 if len(parts) == 1:
-                    return self._json(200, self.server.reels_admin.get_detail(parts[0]))
+                    detail = self.server.reels_admin.get_detail(parts[0])
+                    if link := detail.get("video_url"):
+                        detail = dict(detail, watch_url=f"{link}?pass={self.server.passes.make(link)}")
+                    return self._json(200, detail)
                 if len(parts) == 2 and parts[1] in ("video", "poster", "proof"):
                     resolved = self.server.reels_admin.resolve_media(parts[0], parts[1])
                     if resolved is None:
@@ -1054,6 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.password = auth.load_password(self.server.config.password_file)
             self.server.limit.clear(client)
             new_token = self.server.sessions.reset_with_new()
+            self.server.passes = auth.Passes()
             self._audit("admin:password", "password", True, "Đổi mật khẩu thành công (đã làm mới session)")
             cookie = f"{COOKIE}={new_token}; {flags}; Max-Age={auth.SESSION_SECONDS}"
             return self._json(200, {"ok": True, "message": "Đã đổi mật khẩu và đăng xuất các phiên cũ."}, [("Set-Cookie", cookie)])

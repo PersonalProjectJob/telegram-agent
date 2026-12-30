@@ -18,6 +18,27 @@ ATTEMPTS, WINDOW_SECONDS = 5, 300
 MIN_LENGTH = 8
 
 
+class Passes:
+    """Signed links to one file each, for players that fetch without the sign-in of the page. Gone after a restart."""
+
+    SECONDS = 3600
+
+    def __init__(self, clock=time.time) -> None:
+        self.secret, self.clock = secrets.token_bytes(32), clock
+
+    def _sign(self, name: str, until: str) -> str:
+        return hmac.new(self.secret, f"{until}:{name}".encode(), "sha256").hexdigest()
+
+    def make(self, name: str) -> str:
+        until = str(int(self.clock()) + self.SECONDS)
+        return f"{until}.{self._sign(name, until)}"
+
+    def valid(self, name: str, given: str) -> bool:
+        until, _, signature = given.partition(".")
+        return (until.isascii() and until.isdigit() and len(until) < 12 and self.clock() < int(until)
+                and hmac.compare_digest(signature.encode("utf-8", "replace"), self._sign(name, until).encode()))
+
+
 def _derive(password: str, salt: bytes) -> bytes:
     return hashlib.scrypt(password.encode("utf-8", "replace"), salt=salt, n=N, r=R, p=P, dklen=32)
 
