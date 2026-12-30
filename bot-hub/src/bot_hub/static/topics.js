@@ -16,6 +16,7 @@ const TopicsTab = (() => {
   let data = null;
   let timer;
   let kind = '';
+  let country = '';
 
   const badge = ([label, tone]) => el('span', { class: `badge ${tone}`.trim() }, label);
   const button = (label, onClick, tone = '') => {
@@ -193,7 +194,8 @@ const TopicsTab = (() => {
     return el('article', { class: 'persona-card', 'data-trend': String(trend.id) },
       el('div', { class: 'persona-top' },
         el('div', null,
-          el('div', { class: 'persona-title' }, el('strong', null, trend.title), el('span', { class: 'badge' }, SOURCE[trend.source]),
+          el('div', { class: 'persona-title' }, el('strong', null, trend.title),
+            el('span', { class: 'badge ok' }, data.trending.countries[trend.country]), el('span', { class: 'badge' }, SOURCE[trend.source]),
             trend.kind === 'video' ? el('span', { class: 'badge' }, KIND.video) : null),
           el('div', { class: 'persona-meta' }, el('span', null, when(new Date(trend.found * 1000).toISOString())),
             el('span', null, trend.checked ? 'Có nguồn từ Google' : 'Link do AI đưa ra, chưa kiểm chứng'))),
@@ -211,18 +213,35 @@ const TopicsTab = (() => {
     hours.value = String(now.hours);
     const focus = el('textarea', { rows: '5', maxlength: '1000' });
     focus.value = now.focus;
-    const regions = [['US', 'Mỹ'], ['VN', 'Việt Nam']].map(([value, label]) => {
-      const box = el('input', { type: 'checkbox', value });
-      box.checked = now.regions.includes(value);
-      return el('label', { class: 'check-item' }, box, label);
-    });
+    const { countries, most, each } = data.trending;
+    let chosen = [...now.countries];
+    const chips = el('div', { class: 'chips' });
+    const add = el('select', { 'aria-label': 'Thêm quốc gia' });
+    const count = el('span', { class: 'hint', 'aria-live': 'polite' });
+    const names = Object.entries(countries).sort((one, two) => one[1].localeCompare(two[1], 'vi'));
+    function draw() {
+      chips.replaceChildren(...chosen.map((code) => {
+        const remove = el('button', { type: 'button', 'aria-label': `Bỏ ${countries[code]}` }, '×');
+        remove.addEventListener('click', () => { chosen = chosen.filter((item) => item !== code); draw(); add.focus(); });
+        return el('span', { class: 'chip', 'data-country': code }, countries[code], remove);
+      }));
+      const full = chosen.length >= most;
+      add.replaceChildren(el('option', { value: '' }, full ? `Đã đủ ${most} quốc gia` : '+ Thêm quốc gia'),
+        ...names.filter(([code]) => !chosen.includes(code)).map(([value, label]) => el('option', { value }, label)));
+      add.disabled = full;
+      count.textContent = `Đã chọn ${chosen.length}/${most}, mỗi quốc gia tối đa ${each} chủ đề. Mỗi quốc gia là một lần gọi model có tìm web, tính vào trần chi phí tháng.`;
+    }
+    add.addEventListener('change', () => { if (add.value) { chosen.push(add.value); draw(); } });
+    draw();
+    const same = () => [...chosen].sort().join() === [...now.countries].sort().join();
     dialogOf('Cài đặt xu hướng', [
       el('label', { class: 'switch' }, active, 'Tự cập nhật xu hướng'),
-      field('tp-tr-hours', 'Cập nhật mỗi (giờ)', hours, 'Mỗi lần cập nhật là một lần gọi model có tìm web, tính vào trần chi phí tháng.'),
+      el('div', { class: 'field', role: 'group', 'aria-label': 'Quốc gia' }, el('b', null, 'Quốc gia'),
+        chips, add, count),
+      field('tp-tr-hours', 'Cập nhật mỗi (giờ)', hours),
       field('tp-tr-focus', 'Lĩnh vực quan tâm', focus, 'Chỉ gợi ý xu hướng hợp với mô tả này.'),
-      el('div', { class: 'field', role: 'group', 'aria-label': 'Khu vực' }, el('b', null, 'Khu vực'), el('div', { class: 'check-grid' }, regions)),
     ], [['Lưu', 'primary', () => send('trend-settings', 'PUT', { active: active.checked, hours: Number(hours.value), focus: focus.value,
-      regions: regions.map((label) => label.firstChild).filter((box) => box.checked).map((box) => box.value) }, 'Đã lưu cài đặt xu hướng.')]]);
+      countries: chosen }, same() ? 'Đã lưu cài đặt xu hướng.' : 'Đã lưu. Bấm "Cập nhật ngay" để tìm theo quốc gia mới chọn.')]]);
   }
 
   /* Reads only the state of the update, so that nothing the owner is typing is lost. */
@@ -243,8 +262,20 @@ const TopicsTab = (() => {
     }, 5000);
   }
 
+  /* "VN:timeout US:cap" -> "Việt Nam: quá thời gian chờ; Mỹ: ..." */
+  const problems = (text) => text.split(' ').map((part) => {
+    const [code, problem] = part.split(':');
+    return `${data.trending.countries[code] || code}: ${PROBLEM[problem] || 'lỗi không rõ'}`;
+  }).join('; ');
+
   function trendPanel() {
-    const { settings, trends, running } = data.trending;
+    const { settings, trends, running, countries } = data.trending;
+    if (!settings.countries.includes(country)) country = '';
+    const shown = trends.filter((trend) => !country || trend.country === country);
+    const filter = el('select', { 'aria-label': 'Lọc theo quốc gia' }, [['', 'Mọi quốc gia'], ...settings.countries.map((code) => [code, countries[code]])]
+      .map(([value, label]) => el('option', { value }, label)));
+    filter.value = country;
+    filter.addEventListener('change', () => { country = filter.value; render(); });
     const refresh = button(running ? 'Đang cập nhật…' : 'Cập nhật ngay', async () => {
       refresh.disabled = true;
       try {
@@ -262,12 +293,12 @@ const TopicsTab = (() => {
     if (running) follow(settings.finished);
     const last = settings.updated ? `Cập nhật lúc ${when(new Date(settings.updated * 1000).toISOString())}.` : 'Chưa cập nhật lần nào.';
     return el('section', { class: 'card panel', 'data-key': 'tp-trends' },
-      el('div', { class: 'panel-head' }, el('h3', null, `Gợi ý từ xu hướng (${trends.length})`),
-        el('div', { class: 'toolbar' }, refresh, button('Cài đặt', editTrendSettings))),
+      el('div', { class: 'panel-head' }, el('h3', null, `Gợi ý từ xu hướng (${shown.length})`),
+        el('div', { class: 'toolbar' }, settings.countries.length > 1 ? filter : null, refresh, button('Cài đặt', editTrendSettings))),
       el('div', { class: 'c' },
-        el('p', { class: 'muted' }, `${last} ${settings.active ? `Tự cập nhật mỗi ${settings.hours} giờ.` : 'Tự cập nhật đang tắt.'} Nội dung do AI tóm tắt, hãy mở nguồn trước khi duyệt. Gợi ý chỉ thành bài khi bạn tạo và duyệt chủ đề.`),
-        settings.problem ? el('p', { class: 'error-text' }, `Lần gần nhất chưa được: ${PROBLEM[settings.problem] || 'lỗi không rõ'}.`) : null,
-        trends.length ? el('div', { class: 'persona-list' }, trends.map(trendCard)) : null));
+        el('p', { class: 'muted' }, `Quốc gia: ${settings.countries.map((code) => countries[code]).join(', ')}. ${last} ${settings.active ? `Tự cập nhật mỗi ${settings.hours} giờ.` : 'Tự cập nhật đang tắt.'} Nội dung do AI tóm tắt, hãy mở nguồn trước khi duyệt. Gợi ý chỉ thành bài khi bạn tạo và duyệt chủ đề.`),
+        settings.problem ? el('p', { class: 'error-text' }, `Lần gần nhất chưa tìm được ở ${problems(settings.problem)}.`) : null,
+        shown.length ? el('div', { class: 'persona-list' }, shown.map(trendCard)) : null));
   }
 
   function render() {
