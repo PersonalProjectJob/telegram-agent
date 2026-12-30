@@ -216,7 +216,7 @@ def _listed(page, url: str, posted: str, caption: str) -> str:
         with page.expect_response(lambda response: _is_reels(response, "GET"), timeout=20000) as received:
             page.goto(url, wait_until="domcontentloaded", timeout=20000)
         for item in _items(received.value.json()):
-            if item.get("id") and (str(item["id"]) == posted if posted else same(item.get("caption")) == same(caption)):
+            if item.get("id") and (str(item["id"]) == posted or same(item.get("content")) == same(caption)):
                 return str(item["id"])
     return ""
 
