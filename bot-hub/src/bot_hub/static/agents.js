@@ -199,7 +199,7 @@ const BotAgents = (() => {
     clearTimeout(timer);
     if (!$('agent-panel').firstChild) {
       build();
-      rows.replaceChildren(el('div',{class:'agent-row'},text('Đang kiểm tra tài khoản…')));
+      rows.replaceChildren(skeleton('list','Đang kiểm tra tài khoản…'));
     }
     let wait=0;
     try {

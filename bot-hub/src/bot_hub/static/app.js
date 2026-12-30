@@ -59,6 +59,20 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
+/** The shape of what is coming. Screen readers get `label` instead of the bars. */
+function skeleton(kind, label) {
+  const bar = (name) => el('span', { class: `sk sk-${name}` });
+  const row = () => el('div', { class: 'sk-row' }, bar('title'), bar('line'), bar('short'));
+  const parts = {
+    list: () => [row(), row(), row(), row()],
+    cards: () => [bar('title'), el('div', { class: 'sk-cards' }, [1, 2, 3, 4].map(() => el('div', { class: 'sk-card' }, bar('title'), bar('line'), bar('line'), bar('short'))))],
+    form: () => [1, 2, 3, 4].map(() => el('div', { class: 'sk-field' }, bar('short'), bar('input'))),
+    detail: () => [bar('title'), bar('line'), bar('line'), bar('short'), bar('block')],
+    media: () => [bar('media')],
+  };
+  return el('div', { class: `skeleton skeleton-${kind}`, role: 'status' }, el('span', { class: 'sr' }, label), el('div', { class: 'sk-parts', 'aria-hidden': 'true' }, parts[kind]()));
+}
+
 /** The logo of the vendor, or of the maker of the model: agy also runs models of Claude and OpenAI. */
 function vendorLogo(vendor, model = '') {
   const maker = vendor === 'agy' && /^(gemini|claude|gpt)/.exec(model)?.[1];
@@ -401,7 +415,7 @@ function renderDetailHeader() {
     patch($('detail-body'), el('p', null, 'Không tìm thấy bot này.'));
     $('tab-panel').hidden = true;
   } else {
-    patch($('detail-body'), el('p', { class: 'muted' }, 'Đang tải…'));
+    patch($('detail-body'), skeleton('detail', 'Đang tải…'));
     $('tab-panel').hidden = true;
   }
 }
@@ -596,7 +610,7 @@ async function runControl(bot, action) {
 
 async function loadLogsTab(botId) {
   const host = $('tab-panel');
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải nhật ký…'));
+  host.replaceChildren(skeleton('list', 'Đang tải nhật ký…'));
   try {
     const data = await apiJson(`/api/bots/${encodeURIComponent(botId)}/logs?lines=${logLines}`);
     if (state.bot !== botId || state.tab !== 'logs') return;
@@ -627,7 +641,7 @@ async function loadLogsTab(botId) {
 
 async function loadBatchesTab() {
   const host = $('tab-panel');
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải danh sách file xuất…'));
+  host.replaceChildren(skeleton('list', 'Đang tải danh sách file xuất…'));
   try {
     const data = await apiJson('/api/deals/batches');
     if (state.tab !== 'batches') return;
@@ -669,7 +683,7 @@ async function loadBatchesTab() {
 
 async function loadDealsConfigTab() {
   const host = $('tab-panel');
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải cấu hình crawl…'));
+  host.replaceChildren(skeleton('form', 'Đang tải cấu hình crawl…'));
   try {
     const cfg = await apiJson('/api/deals/config');
     if (state.tab !== 'config' || !cfg) return;
@@ -794,6 +808,7 @@ function openPersonaDialog(persona = null) {
   $('pf-motivation').value = persona?.profile?.motivation || '';
   $('pf-voice').value = persona?.profile?.voice || '';
   $('pf-skip').value = persona?.profile?.when_to_skip || '';
+  $('pf-image-style').value = persona?.profile?.image_style || '';
   $('persona-error').textContent = '';
   $('persona-dialog').showModal();
   $('pf-dna').focus();
@@ -801,7 +816,7 @@ function openPersonaDialog(persona = null) {
 
 async function loadPersonasTab() {
   const host = $('tab-panel');
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải danh sách AI Personas…'));
+  host.replaceChildren(skeleton('cards', 'Đang tải danh sách AI Personas…'));
   try {
     const data = await apiJson('/api/community/roster');
     if (state.tab !== 'personas' || !data) return;
@@ -865,7 +880,8 @@ async function loadPersonasTab() {
         el('div', { class: 'persona-profile' },
           el('span', null, el('b', null, 'Động cơ: '), acc.profile?.motivation || '—'),
           el('span', null, el('b', null, 'Giọng viết: '), acc.profile?.voice || '—'),
-          el('span', null, el('b', null, 'Bỏ lượt: '), acc.profile?.when_to_skip || '—')));
+          el('span', null, el('b', null, 'Bỏ lượt: '), acc.profile?.when_to_skip || '—'),
+          el('span', null, el('b', null, 'Hình: '), acc.profile?.image_style || 'Theo style chung')));
     });
 
     host.replaceChildren(
@@ -1020,7 +1036,7 @@ function scheduleCard(timer, onChanged) {
 
 async function loadBotScheduleTab(botId, unitName) {
   const host = $('tab-panel');
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải lịch chạy…'));
+  host.replaceChildren(skeleton('list', 'Đang tải lịch chạy…'));
   try {
     const data = await apiJson('/api/schedules');
     if (state.bot !== botId || state.tab !== 'schedule') return;
@@ -1039,7 +1055,7 @@ async function loadBotScheduleTab(botId, unitName) {
 
 async function loadCommunityRuntimeTab() {
   const host = $('tab-panel');
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải cài đặt hoạt động…'));
+  host.replaceChildren(skeleton('form', 'Đang tải cài đặt hoạt động…'));
   try {
     const [rt, sched] = await Promise.all([
       apiJson('/api/community/runtime'),
@@ -1137,9 +1153,6 @@ async function loadCommunityRuntimeTab() {
 
     const reelEnabledBox = el('input', { type: 'checkbox', name: 'reel_enabled', id: 'rt-reel-enabled' });
     reelEnabledBox.checked = Boolean(cfg.reel_enabled);
-    const reelProviderSel = el('select', { id: 'rt-reel-provider', name: 'reel_video_provider' },
-      (rt.reel_providers || ['omni', 'kling', 'seedance', 'mock']).map((p) =>
-        el('option', { value: p, selected: cfg.reel_video_provider === p ? 'true' : null }, p)));
 
     const dnaChoices = [...new Set([...(rt.dnas || []), ...(cfg.priority_dnas || [])])];
     const priorityChecks = dnaChoices.map((dna) => el('label', { class: 'check-item' },
@@ -1189,12 +1202,8 @@ async function loadCommunityRuntimeTab() {
       el('div', { class: 'field' },
         el('label', null, 'Tạo bản nháp Reel (Video theo chủ đề đã duyệt ở tab Chủ đề và yêu cầu)'),
         el('label', { class: 'check-item' }, reelEnabledBox, 'Bật tự động tạo bản nháp Reel (dừng chờ duyệt ở tab Reels)'),
-        el('div', { class: 'form-grid' },
-          el('div', { class: 'field' },
-            el('label', { for: 'rt-reel-provider' }, 'Provider tạo video'),
-            reelProviderSel,
-            el('span', { class: 'hint' }, 'Mặc định: omni (Gemini Omni Flash, khoảng $0,07 mỗi giây). Tính chung vào trần chi phí tháng của khóa Gemini.')),
-          ...reelNumFields)),
+        el('p', { class: 'hint' }, 'Chọn model viết kịch bản và model tạo video ở ', el('a', { href: '#admin=ai' }, 'AI & Provider'), '.'),
+        el('div', { class: 'form-grid' }, ...reelNumFields)),
       el('div', { class: 'dialog-actions' },
         resetRtBtn,
         el('button', { type: 'submit', class: 'btn primary' }, 'Lưu cài đặt')));
@@ -1216,7 +1225,6 @@ async function loadCommunityRuntimeTab() {
         priority_dnas: [...rtForm.querySelectorAll('input[name="priority_dna"]:checked')].map((n) => n.value),
         comment_disabled_posts: disabled,
         reel_enabled: Boolean(reelEnabledBox.checked),
-        reel_video_provider: reelProviderSel.value,
         reel_max_pending: Number(rtForm.elements.reel_max_pending.value),
         reel_max_per_day: Number(rtForm.elements.reel_max_per_day.value),
         reel_storage_limit_mb: Number(rtForm.elements.reel_storage_limit_mb.value),
@@ -1293,7 +1301,7 @@ function loadActiveTab(bot) {
   else if (state.tab === 'topics') TopicsTab.load();
   else if (state.tab === 'reels' && window.BotReels) {
     window.BotReels.load($('tab-panel'), {
-      el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes,
+      el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes, dialogOf: TopicsTab.dialogOf,
       openVideoTopics: () => {
         if (typeof TopicsTab !== 'undefined' && TopicsTab.setKind) TopicsTab.setKind('video');
         openBotTab('topics');
@@ -1311,7 +1319,7 @@ function meterNode(percent, label) {
 
 async function loadAdminHealth() {
   const host = $('admin-panel');
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải tình trạng hệ thống…'));
+  host.replaceChildren(skeleton('cards', 'Đang tải tình trạng hệ thống…'));
   try {
     const h = await apiJson('/api/admin/health');
     if (state.admin !== 'health') return;
@@ -1382,7 +1390,7 @@ async function loadAdminHealth() {
 
 async function loadAdminSchedules() {
   const host = $('admin-panel');
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải danh sách lịch chạy…'));
+  host.replaceChildren(skeleton('list', 'Đang tải danh sách lịch chạy…'));
   try {
     const data = await apiJson('/api/schedules');
     if (state.admin !== 'schedules') return;
@@ -1401,7 +1409,7 @@ async function loadAdminSchedules() {
 async function loadAdminAudit() {
   const host = $('admin-panel');
   const query = $('audit-search')?.value || '';
-  host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải nhật ký thao tác…'));
+  host.replaceChildren(skeleton('list', 'Đang tải nhật ký thao tác…'));
   try {
     const data = await apiJson('/api/admin/audit?limit=150');
     if (state.admin !== 'audit') return;
@@ -1973,6 +1981,7 @@ $('persona-form').addEventListener('submit', async (event) => {
       motivation: $('pf-motivation').value.trim(),
       voice: $('pf-voice').value.trim(),
       when_to_skip: $('pf-skip').value.trim(),
+      image_style: $('pf-image-style').value.trim(),
     },
   };
   try {

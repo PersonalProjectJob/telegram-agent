@@ -20,6 +20,7 @@ from . import guard as guard_mod, models, paths, runtime_config
 MODEL = runtime_config.DEFAULTS["agy_model"]
 CLI = os.environ.get("NEXORA_AGY_CLI") or shutil.which("agy") or "/usr/local/bin/agy"
 PARALLEL = runtime_config.DEFAULTS["parallel"]
+FOLLOW = ("plan", "reel")  # without a choice of their own they use that of the draft
 CHOICES: dict = {}  # task -> primary and fallback, see models.py
 
 
@@ -111,8 +112,8 @@ def record_usage(run_id):
 
 def chosen(task: str) -> list[dict]:
     if TELEMETRY:
-        return [TELEMETRY.tasks["draft" if task == "plan" else task][0]]
-    return CHOICES.get(task) or task == "plan" and CHOICES.get("draft") or [{"vendor": "agy", "model": MODEL, "effort": ""}]
+        return [TELEMETRY.tasks["draft" if task in FOLLOW else task][0]]
+    return CHOICES.get(task) or task in FOLLOW and CHOICES.get("draft") or [{"vendor": "agy", "model": MODEL, "effort": ""}]
 
 
 def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
@@ -131,7 +132,7 @@ def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
         if failure and deadline - time.monotonic() < 20:
             break
         recorder = TELEMETRY or USAGE
-        attempt = recorder.attempt("draft" if TELEMETRY and task == "plan" else task, choice, dna) if recorder else None
+        attempt = recorder.attempt("draft" if TELEMETRY and task in FOLLOW else task, choice, dna) if recorder else None
         outcome = "error"
         try:
             response = _invoke(prompt, stop, choice, attempt, deadline if choice is choices[-1] else min(deadline, begun + FIRST))

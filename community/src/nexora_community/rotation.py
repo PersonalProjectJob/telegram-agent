@@ -731,6 +731,13 @@ def created_content_id(response, draft, post_id):
         return None
     return content_id
 
+class NotSent(RuntimeError):
+    """The form refused the post before anything left the browser."""
+
+def form_problem(page):
+    alerts = page.get_by_role("dialog", name="Trade tip").get_by_role("alert").all_inner_texts()
+    return "; ".join(dict.fromkeys(" ".join(text.split()) for text in alerts if text.strip()))
+
 def submit_content(page, submit, draft, post_id=None):
     endpoints = re.compile(r"^https://api\.nexoratouch\.com/api/v1/community/posts"
                            r"(?:/[0-9a-f-]+/(?:comments|like))?(?:\?.*)?$", re.I)
@@ -757,6 +764,10 @@ def submit_content(page, submit, draft, post_id=None):
         if response.finished():
             raise RuntimeError("nexora_write_response_incomplete")
         return created_content_id(response, draft, post_id)
+    except Exception as error:
+        if type(error).__name__ == "TimeoutError" and draft["action"] == "post" and not accepted and (problem := form_problem(page)):
+            raise NotSent("Nexora chưa nhận bài: " + problem) from None
+        raise
     finally:
         page.unroute(endpoints, guard_write)
 
@@ -821,6 +832,12 @@ def attach_images(dialog, draft):
     dialog.locator('img[alt="Selected photo"][src^="https://"]').nth(len(files) - 1).wait_for(state="attached", timeout=45000)
     if dialog.get_by_role("button", name="Remove photo", exact=True).count() != len(files):
         raise RuntimeError("Nexora không nhận đủ hình của bài")
+    # "I own these photos or have permission to share them." The owner agreed to this on 2026-12-30 for pictures the bot
+    # made itself, and no others get here: image_path takes only names given by images.py.
+    rights = dialog.locator('input[type="checkbox"][name="imageRightsConfirmed"]')
+    rights.check(timeout=5000)
+    if not rights.is_checked():
+        raise RuntimeError("Chưa xác nhận được quyền dùng hình trên Nexora")
 
 def publish(path, state, account, browser=None, recent=None):
     item = state["entries"][account["dna"]]
@@ -908,7 +925,12 @@ def publish(path, state, account, browser=None, recent=None):
                 transition(path, state, account, "target_deferred", reason)
                 return
         transition(path, state, account, "sending")
-        submit_and_checkpoint(path, state, page, submit, draft, bound_post)
+        try:
+            submit_and_checkpoint(path, state, page, submit, draft, bound_post)
+        except NotSent as error:
+            topics.refused(prod.BASE, draft["queue_id"], str(error))
+            transition(path, state, account, "publish_error", str(error)[:220])
+            return
         if action == "post":
             feed.get_by_role("heading", name=draft["title"], exact=True).wait_for(timeout=15000)
         elif action == "comment":

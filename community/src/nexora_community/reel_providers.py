@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from agentfleet_common import spend
 from agentfleet_common.reels_store import MAX_VIDEO_BYTES
 
-from . import media
+from . import media, models
 
 HOST = media.HOST
 MODEL = "gemini-omni-1.2-flash"
@@ -85,6 +85,8 @@ class OmniVideoProvider(VideoProvider):
 
     def __init__(self, *, poll_sec: float = 3.0) -> None:
         self.poll_sec = poll_sec
+        chosen = models.load().get("video")  # AI & Provider in Bot Hub
+        self.model = chosen[0]["model"] if chosen and chosen[0]["vendor"] == "gemini" else MODEL
 
     @staticmethod
     def _get(path: str, key: str, limit: int) -> bytes:
@@ -125,7 +127,7 @@ class OmniVideoProvider(VideoProvider):
         if request.negative_prompt.strip():  # it has no field of its own in this API
             prompt += f"\nDo not include: {request.negative_prompt.strip()[:500]}."
         try:
-            videos, data, usd = media.make(key, MODEL, prompt, {
+            videos, data, usd = media.make(key, self.model, prompt, {
                 "type": "video", "aspect_ratio": request.aspect_ratio, "resolution": request.resolution,
                 "duration": f"{seconds}s", "delivery": "uri"}, seconds)
             if not videos:
@@ -146,7 +148,7 @@ class OmniVideoProvider(VideoProvider):
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / "omni-raw.mp4"
         path.write_bytes(raw)
-        return VideoResult(video_path=path, duration_sec=float(seconds), provider=self.provider_id, model=MODEL,
+        return VideoResult(video_path=path, duration_sec=float(seconds), provider=self.provider_id, model=self.model,
                            estimated_usd=usd, usage=media.tokens(data))
 
 

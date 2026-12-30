@@ -3,32 +3,54 @@
 // Bot Hub — Community Reels review queue, Agent QC display, UX/Bug viewer, and separate reel-qc.md editor.
 window.BotReels = (() => {
   const STATUS_META = {
-    pending_review: { label: 'Chờ duyệt', tone: 'action' },
+    script_review: { label: 'Chờ duyệt kịch bản', tone: 'action' },
+    ready: { label: 'Kịch bản đã duyệt, chờ tạo clip', tone: 'ok' },
+    pending_review: { label: 'Chờ duyệt clip', tone: 'action' },
     approved: { label: 'Chờ đăng', tone: 'ok' },
     publishing: { label: 'Đang đăng', tone: 'action' },
     published: { label: 'Đã đăng', tone: 'ok' },
-    queued: { label: 'Chờ tạo video', tone: 'muted' },
-    generating: { label: 'Đang tạo video', tone: 'action' },
+    queued: { label: 'Chờ viết kịch bản', tone: 'muted' },
+    generating: { label: 'Bot đang làm', tone: 'action' },
     reconcile_required: { label: 'Cần đối chiếu', tone: 'warn' },
-    generation_failed: { label: 'Lỗi tạo video', tone: 'error' },
+    generation_failed: { label: 'Bị lỗi khi làm', tone: 'error' },
     publish_failed: { label: 'Lỗi đăng', tone: 'error' },
     rejected: { label: 'Đã từ chối', tone: 'muted' },
   };
   const FILTERS = [
-    ['pending_review', 'Chờ duyệt'],
+    ['', 'Tất cả'],
+    ['script_review', 'Duyệt kịch bản'],
+    ['pending_review', 'Duyệt clip'],
     ['approved', 'Chờ đăng'],
     ['reconcile_required', 'Cần đối chiếu'],
     ['published', 'Đã đăng'],
     ['publish_failed', 'Lỗi đăng'],
     ['generation_failed', 'Lỗi tạo'],
     ['rejected', 'Từ chối'],
-    ['', 'Tất cả'],
   ];
 
-  const ui = { status: 'pending_review', q: '', selected: '' };
+  const WORKING = ['queued', 'ready', 'generating'];
+  const REQUEST_LONGEST = 2000;
+  const usd = (value) => (value == null ? '' : ` · khoảng $${Number(value).toFixed(2)}`);
+
+  const ui = { status: '', q: '', selected: '' };
 
   function styledBadge(el, text, tone) {
     return el('span', { class: 'reel-badge', 'data-tone': tone || 'muted' }, text);
+  }
+
+  /* What the owner agrees to before anything is paid for, in their own language. */
+  function renderScript(el, detail) {
+    const script = detail.script || {};
+    const block = (label, ...nodes) => el('div', { class: 'reel-prompt-block' }, el('span', { class: 'reel-sub-label' }, label), nodes);
+    const scenes = script.scenes || [];
+    const checks = script.checks || [];
+    return el('div', { class: 'reel-qc-box' },
+      detail.request ? block('Yêu cầu của bạn cho clip này', el('p', { class: 'reel-request' }, detail.request)) : null,
+      block(`Clip sẽ quay · ${script.duration_sec || '?'} giây`, scenes.length
+        ? el('ol', { class: 'reel-scenes' }, scenes.map((scene) => el('li', null, el('b', null, `${scene.start}–${scene.end} giây`), el('span', null, scene.what))))
+        : el('p', { class: 'muted' }, 'Bản cũ, chưa có mô tả từng cảnh bằng tiếng Việt.')),
+      script.prompt_edited ? el('p', { class: 'reel-warn' }, 'Prompt đã được sửa tay, nên mô tả cảnh ở trên có thể không còn khớp.') : null,
+      checks.length ? block('Agent đáp ứng yêu cầu thế nào', el('ul', null, checks.map((row) => el('li', null, el('b', null, row.ask), ` → ${row.how}`)))) : null);
   }
 
   function renderAgentPromptBox(el, detail) {
@@ -42,7 +64,7 @@ window.BotReels = (() => {
 
     const subs = Array.isArray(script.subtitles) && script.subtitles.length
       ? el('div', { class: 'reel-prompt-block' },
-        el('span', { class: 'reel-sub-label' }, `Phụ đề (${subLang})`),
+        el('span', { class: 'reel-sub-label' }, `Phụ đề Agent soạn (${subLang}, chưa in lên clip)`),
         el('ul', null, script.subtitles.map((c) => el('li', null, `[${c.start ?? 0}s–${c.end ?? 0}s] ${c.text || ''}`))))
       : null;
 
@@ -128,9 +150,66 @@ window.BotReels = (() => {
       imgNode);
   }
 
+  /* A player may fetch for itself, without the sign-in of the page, so its link carries a pass of its own.
+     When even that fails, the page fetches the file and hands it over. */
+  function videoPlayer(el, detail) {
+    let playing = '';
+    let trouble = '';
+    const wrap = el('div', { class: 'reel-player-wrap' });
+    const show = (src, failed) => {
+      const video = el('video', { controls: 'true', playsinline: 'true', preload: 'metadata', poster: detail.poster_url || null, src });
+      const cover = skeleton('media', 'Đang tải video…');
+      video.addEventListener('loadeddata', () => cover.remove(), { once: true });
+      video.addEventListener('loadedmetadata', () => setTimeout(() => cover.remove(), 1500), { once: true });  // some wait for Play
+      video.addEventListener('error', () => { trouble = `${video.error?.code || 0} ${video.error?.message || ''}`.slice(0, 40); failed(); }, { once: true });
+      // Safari may wait for ever without calling it an error.
+      setTimeout(() => { if (src !== playing && wrap.isConnected && video.isConnected && !video.readyState && !video.error) { trouble = 'stalled'; failed(); } }, 7000);
+      wrap.replaceChildren(video, cover);
+    };
+    const start = () => show(detail.watch_url, fetched);
+    const fetched = async () => {
+      if (!wrap.isConnected) return;
+      URL.revokeObjectURL(playing);
+      try {
+        const response = await fetch(`${detail.video_url}?after=${encodeURIComponent(trouble || 'retry')}`, { credentials: 'same-origin' });
+        if (!response.ok) throw new Error(response.status === 401 ? 'Phiên đăng nhập đã hết hạn. Hãy tải lại trang.' : `Máy chủ trả lỗi ${response.status}.`);
+        const file = await response.blob();
+        if (!wrap.isConnected) return;
+        playing = URL.createObjectURL(file);
+        show(playing, () => fail(`Trình duyệt này không phát được video (mã ${trouble}). Hãy bấm Tải video để xem.`));
+      } catch (error) { fail(error instanceof TypeError ? 'Mất kết nối khi tải video.' : error.message); }
+    };
+    const fail = (reason) => {
+      const again = el('button', { type: 'button', class: 'btn sm' }, 'Thử lại');
+      again.addEventListener('click', fetched);
+      wrap.replaceChildren(el('div', { class: 'reel-player-problem', role: 'alert' }, el('p', null, reason), again));
+    };
+    start();
+    return wrap;
+  }
+
+  /* The same player moves into the dialog and back: two of them on one file hold each other up in Safari. */
+  function watchLarge(el, detail, player) {
+    const place = document.createComment('player');
+    player.replaceWith(place);
+    const close = el('button', { type: 'button', class: 'btn' }, 'Đóng');
+    const dialog = el('dialog', { class: 'reel-viewer', 'aria-label': `Xem clip ${detail.title || detail.topic_source}` },
+      player,
+      el('div', { class: 'dialog-actions' }, el('a', { class: 'btn', href: detail.video_url, download: `${detail.id}.mp4` }, 'Tải video'), close));
+    close.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => {
+      player.querySelector('video')?.pause();
+      place.replaceWith(player);
+      dialog.remove();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    player.querySelector('video')?.play().catch(() => {}); // the controls are there when the browser wants a press
+  }
+
   async function load(host, deps) {
-    const { el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes, openVideoTopics } = deps;
-    host.replaceChildren(el('p', { class: 'muted' }, 'Đang tải danh sách bản nháp Reel…'));
+    const { el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes, openVideoTopics, dialogOf } = deps;
+    host.replaceChildren(skeleton('list', 'Đang tải danh sách bản nháp Reel…'));
 
     // Fields the owner types in are built once. Only the parts around them are drawn again.
     const chipsHost = el('div');
@@ -139,6 +218,8 @@ window.BotReels = (() => {
     const detailHost = el('div', { class: 'reel-detail-host' });
     let queueCard = null;
     let serial = 0;
+    let polling = 0;
+    let asked = {}; // topics and DNA the owner may ask a Reel for
     let shown = null; // the draft in detailHost, with its revision
 
     const renderAll = async () => {
@@ -154,6 +235,9 @@ window.BotReels = (() => {
         if (run !== serial || !listing || (!queueCard && !qcRules)) return;
 
         const items = listing.items || [];
+        asked = { topics: listing.topics || [], dnas: listing.dnas || [] };
+        clearTimeout(polling);
+        if (items.some((item) => WORKING.includes(item.status))) polling = setTimeout(() => host.isConnected && queueCard?.isConnected && renderAll(), 5000);
         if (items.length && !items.some((r) => r.id === ui.selected)) {
           ui.selected = items[0].id;
         } else if (!items.length) {
@@ -219,22 +303,23 @@ window.BotReels = (() => {
               el('p', { class: 'muted' }, 'Chọn một bản nháp Reel ở danh sách bên trái để xem trước video và duyệt.')));
             return;
           }
-          target.replaceChildren(el('div', { class: 'reel-detail' }, el('p', { class: 'muted' }, 'Đang tải chi tiết Reel…')));
+          target.replaceChildren(el('div', { class: 'reel-detail' }, skeleton('detail', 'Đang tải chi tiết Reel…')));
           try {
             const detail = await apiJson(`/api/community/reels/${encodeURIComponent(reelId)}`);
             if (!detail || ui.selected !== reelId) return;
             const st = STATUS_META[detail.status] || { label: detail.status, tone: 'muted' };
-            const editable = detail.status === 'pending_review';
+            const editable = detail.status === 'pending_review' || detail.status === 'script_review';
 
+            const large = el('button', { type: 'button', class: 'btn sm primary' }, '▶ Xem clip');
+            large.addEventListener('click', () => watchLarge(el, detail, screen));
+            const isScript = detail.status === 'script_review';
+            const working = WORKING.includes(detail.status);
+            const old = detail.video_url && (isScript || working);
+            const screen = detail.video_url ? videoPlayer(el, detail) : null;
             const player = detail.video_url
-              ? el('video', {
-                controls: 'true',
-                playsinline: 'true',
-                preload: 'metadata',
-                poster: detail.poster_url || null,
-                src: detail.video_url,
-              })
-              : el('p', { class: 'muted' }, detail.media_pruned ? 'Video đã được dọn tự động (giữ lịch sử).' : 'Chưa có file video.');
+              ? el('div', { class: 'reel-player' }, old ? el('span', { class: 'muted' }, 'Clip cũ, sẽ được thay') : null, screen, large,
+                el('a', { class: 'btn sm', href: detail.video_url, download: `${detail.id}.mp4` }, 'Tải video'))
+              : el('div', { class: 'reel-player-wrap' }, el('p', { class: 'muted' }, detail.media_pruned ? 'Video đã được dọn tự động (giữ lịch sử).' : isScript ? 'Clip chỉ được tạo sau khi bạn duyệt kịch bản.' : 'Chưa có clip.'));
 
             const titleIn = el('input', { type: 'text', maxlength: '150', value: detail.title || '', disabled: editable ? null : 'true' });
             const capIn = el('textarea', { rows: '4', maxlength: '2000', disabled: editable ? null : 'true' });
@@ -253,8 +338,38 @@ window.BotReels = (() => {
               }
             };
 
+            const reelPath = `/api/community/reels/${encodeURIComponent(detail.id)}`;
+            const promptIn = el('textarea', { rows: '7', maxlength: '1250', spellcheck: 'false', id: 'reel-prompt-in' });
+            promptIn.value = detail.script?.video_prompt || '';
+            const wishIn = el('textarea', { rows: '3', maxlength: String(REQUEST_LONGEST), id: 'reel-wish', placeholder: 'Ví dụ: bỏ tiệm nail, quay pháo hoa trên sông Sài Gòn lúc giao thừa, cuối clip có chữ Chúc mừng năm mới 2027' });
+            const wishBtn = el('button', { type: 'button', class: 'btn' }, 'Viết lại kịch bản');
+            wishBtn.addEventListener('click', () => {
+              if (!wishIn.value.trim()) { showToast('Hãy ghi bạn muốn đổi gì.', 'error'); wishIn.focus(); return; }
+              runOp('POST', `${reelPath}/revise`, 'Gửi yêu cầu viết lại kịch bản', () => ({ revision: detail.revision, request: wishIn.value }));
+            });
+            const wish = isScript || detail.status === 'pending_review' || detail.status === 'generation_failed'
+              ? el('div', { class: 'reel-wish field' },
+                el('label', { for: 'reel-wish' }, isScript ? 'Chưa đúng ý? Ghi bằng tiếng Việt bạn muốn đổi gì' : 'Muốn đổi nội dung clip? Ghi bằng tiếng Việt'),
+                wishIn,
+                el('span', { class: 'hint' }, detail.status === 'pending_review'
+                  ? `Agent viết lại kịch bản cho bạn duyệt trước. Clip mới chỉ được tạo khi bạn duyệt${usd(detail.clip_usd)}, và thay clip này.`
+                  : 'Agent viết lại kịch bản, bạn duyệt lại. Bước này chưa tạo clip.'),
+                wishBtn)
+              : null;
+
             const actions = [];
-            if (detail.status === 'pending_review') {
+            if (isScript) {
+              const okBtn = el('button', { type: 'button', class: 'btn primary' }, `Duyệt kịch bản & tạo clip${usd(detail.clip_usd)}`);
+              okBtn.addEventListener('click', () => {
+                if (wishIn.value.trim()) { showToast('Bạn đang ghi yêu cầu sửa. Hãy bấm Viết lại kịch bản, hoặc xóa phần đó rồi duyệt.', 'error'); return; }
+                runOp('POST', `${reelPath}/script`, 'Duyệt kịch bản', () => ({
+                  revision: detail.revision, title: titleIn.value, caption: capIn.value, hashtags: hashIn.value, video_prompt: promptIn.value,
+                }));
+              });
+              const noBtn = el('button', { type: 'button', class: 'btn danger' }, 'Từ chối');
+              noBtn.addEventListener('click', () => runOp('POST', `${reelPath}/reject`, 'Từ chối kịch bản', () => ({ revision: detail.revision, review_note: noteIn.value })));
+              actions.push(okBtn, noBtn);
+            } else if (detail.status === 'pending_review') {
               const approveBtn = el('button', { type: 'button', class: 'btn primary' }, 'Duyệt & xếp hàng đăng');
               approveBtn.addEventListener('click', () => runOp(
                 'POST',
@@ -284,7 +399,7 @@ window.BotReels = (() => {
               actions.push(cancelBtn);
             } else if (detail.status === 'generation_failed' || detail.status === 'publish_failed') {
               const retryBtn = el('button', { type: 'button', class: 'btn primary' },
-                detail.status === 'generation_failed' ? 'Xếp tạo lại video' : 'Xếp đăng lại');
+                detail.status === 'generation_failed' ? 'Thử lại' : 'Xếp đăng lại');
               retryBtn.addEventListener('click', () => runOp(
                 'POST',
                 `/api/community/reels/${encodeURIComponent(detail.id)}/retry`,
@@ -324,17 +439,23 @@ window.BotReels = (() => {
                 styledBadge(el, st.label, st.tone),
                 detail.topic_id ? styledBadge(el, `Chủ đề #${detail.topic_id}`, 'muted') : null,
                 el('span', { class: 'muted' }, `rev ${detail.revision}`)),
+              working ? el('p', { class: 'reel-warn', role: 'status' }, detail.status === 'ready' || detail.script_ok ? 'Kịch bản đã duyệt. Bot đang tạo clip, thường mất 1 đến 3 phút.' : 'Agent đang viết kịch bản. Bạn sẽ duyệt trước khi clip được tạo.') : null,
               detail.error_reason ? el('p', { class: 'error-text' }, `Lỗi: ${detail.error_reason}`) : null,
               el('div', { class: 'reel-stage' },
-                el('div', { class: 'reel-player-wrap' }, player),
+                player,
                 el('div', { class: 'reel-facts' },
-                  el('div', { class: 'reel-kv' },
+                  detail.video_url ? el('div', { class: 'reel-kv' },
                     el('div', null, el('span', null, 'Provider / Model'), el('strong', null, `${detail.provider || '—'} · ${detail.model || '—'}`)),
                     el('div', null, el('span', null, 'Thời lượng / Dung lượng'), el('strong', null, `${detail.duration_sec || 0}s · ${formatBytes(detail.video_bytes || 0)}`)),
                     el('div', null, el('span', null, 'Chi phí ước tính'), el('strong', null, detail.estimated_usd != null ? `$${Number(detail.estimated_usd).toFixed(2)}` : '—')),
-                    el('div', null, el('span', null, 'Tạo lúc'), el('strong', null, when(detail.created_at)))),
+                    el('div', null, el('span', null, 'Tạo lúc'), el('strong', null, when(detail.created_at)))) : null,
                   detail.published_url ? el('p', null, 'Link đã đăng: ', el('a', { href: detail.published_url, target: '_blank', rel: 'noopener noreferrer' }, detail.published_url)) : null,
-                  renderAgentPromptBox(el, detail))),
+                  renderScript(el, detail),
+                  isScript ? wish : null,
+                  el('details', { class: 'reel-more' }, el('summary', null, 'Chi tiết kỹ thuật: prompt, nguồn, suy luận của Agent'),
+                    isScript ? el('div', { class: 'field' }, el('label', { for: 'reel-prompt-in' }, 'Sửa thẳng prompt gửi máy tạo clip (tiếng Anh)'), promptIn) : null,
+                    renderAgentPromptBox(el, detail)))),
+              isScript ? null : wish,
               el('div', { class: 'modal-form' },
                 el('div', { class: 'field' }, el('label', null, 'Tiêu đề (chỉ dùng trong Bot Hub)'), titleIn),
                 el('div', { class: 'field' }, el('label', null, 'Caption đăng lên Nexora'), capIn),
@@ -362,6 +483,30 @@ window.BotReels = (() => {
         }
         if (queueCard) return;
 
+        const newBtn = el('button', { type: 'button', class: 'btn sm primary' }, 'Viết kịch bản mới');
+        newBtn.addEventListener('click', () => {
+          if (!asked.topics.length) { showToast('Chưa có chủ đề Video nào đã duyệt còn số Reel. Hãy thêm ở Chủ đề Video.', 'error'); return; }
+          const topicIn = el('select', { id: 'reel-new-topic' }, asked.topics.map((topic) => el('option', { value: String(topic.id) }, topic.title)));
+          const dnaIn = el('select', { id: 'reel-new-dna' });
+          const requestIn = el('textarea', { id: 'reel-new-request', rows: '5', maxlength: String(REQUEST_LONGEST), placeholder: 'Clip quay gì, ở đâu, có người không, lời thoại hoặc chữ gì, không khí thế nào, điều cần tránh' });
+          const fit = () => {
+            const topic = asked.topics.find((row) => String(row.id) === topicIn.value);
+            dnaIn.replaceChildren(...(topic.dnas.length ? topic.dnas : asked.dnas).map((dna) => el('option', { value: dna }, dna)));
+          };
+          topicIn.addEventListener('change', fit); fit();
+          dialogOf('Viết kịch bản Reel mới', [
+            el('div', { class: 'field' }, el('label', { for: 'reel-new-topic' }, 'Chủ đề Video đã duyệt'), topicIn),
+            el('div', { class: 'field' }, el('label', { for: 'reel-new-dna' }, 'DNA đăng clip'), dnaIn),
+            el('div', { class: 'field' }, el('label', { for: 'reel-new-request' }, 'Yêu cầu của bạn cho clip'), requestIn,
+              el('span', { class: 'hint' }, 'Agent viết kịch bản trước. Clip chỉ được tạo khi bạn duyệt kịch bản đó.')),
+          ], [['Viết kịch bản', 'primary', async () => {
+            const made = await apiJson('/api/community/reels/draft', { method: 'POST', body: JSON.stringify({ topic_id: Number(topicIn.value), dna: dnaIn.value, request: requestIn.value }) });
+            ui.status = ''; ui.q = ''; ui.selected = made.id;
+            showToast('Agent đang viết kịch bản.');
+            renderAll();
+          }]]);
+        });
+
         const searchInput = el('input', {
           type: 'search',
           placeholder: 'Tìm theo chủ đề, DNA, caption…',
@@ -377,7 +522,7 @@ window.BotReels = (() => {
         const refreshBtn = el('button', { type: 'button', class: 'btn sm' }, 'Làm mới');
         refreshBtn.addEventListener('click', () => { shown = null; renderAll(); });
         const topicsBtn = typeof openVideoTopics === 'function'
-          ? el('button', { type: 'button', class: 'btn sm primary' }, 'Chủ đề Video')
+          ? el('button', { type: 'button', class: 'btn sm' }, 'Chủ đề Video')
           : null;
         if (topicsBtn) topicsBtn.addEventListener('click', openVideoTopics);
 
@@ -409,9 +554,9 @@ window.BotReels = (() => {
           }
         });
 
-        queueCard = panel('Duyệt bản nháp Reel (Admin chốt duyệt cuối)', 'reels-queue',
+        queueCard = panel('Reels: duyệt kịch bản, rồi duyệt clip', 'reels-queue',
           el('div', { class: 'reels-head' }, chipsHost, storageNote),
-          el('div', { class: 'reels-toolbar' }, searchInput, topicsBtn, refreshBtn),
+          el('div', { class: 'reels-toolbar' }, searchInput, newBtn, topicsBtn, refreshBtn),
           el('div', { class: 'reels-grid' }, listHost, detailHost));
         const qcCard = panel('Tiêu chí kiểm duyệt video (reel-qc.md)', 'reels-qc-editor', qcForm);
 

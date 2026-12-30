@@ -4,7 +4,7 @@
 const spendMoney = (value,currency) => (currency==='CNY'?'¥':'$')+value.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}); // also for agents.js
 const BotAI = (() => {
   const tabs = ['ai', 'costs', 'keys'];
-  const labels = {community:'Community', deals:'Deals', draft:'Soạn nháp', plan:'Điều phối', trends:'Tìm xu hướng', video:'Tạo video', image:'Vẽ hình minh họa', review:'Duyệt nhóm',
+  const labels = {community:'Community', deals:'Deals', draft:'Soạn nháp', plan:'Điều phối', trends:'Tìm xu hướng', reel:'Kịch bản Reel', video:'Tạo video', image:'Vẽ hình minh họa', review:'Duyệt nhóm',
     similarity:'Kiểm tra trùng', research:'Grand Opening', default:'Mặc định chung',
     error:'Áp dụng lỗi', applied:'Đã áp dụng', pending:'Chờ áp dụng', unassigned:'Chưa gán'};
   const filters = {scope:'Phạm vi', service:'Dịch vụ', dna:'DNA', task:'Tác vụ', provider:'Provider',
@@ -358,7 +358,7 @@ const BotAI = (() => {
     const costs=tab==='costs';
     // Without a Listener the models are chosen in BotModels above.
     if (tab==='ai' && !overview.ai_enabled) return host.replaceChildren();
-    host.replaceChildren(text('Đang tải…'));
+    host.replaceChildren(el('section',{class:'card ai-section'},skeleton(costs?'cards':'list','Đang tải…')));
     try {
       const data=await apiJson('/api/ai/'+(costs?'costs?'+new URLSearchParams(query):'resources'));
       if (request!==serial || tab!==state.admin || !overview) return;

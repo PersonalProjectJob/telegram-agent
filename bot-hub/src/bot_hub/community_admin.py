@@ -287,6 +287,9 @@ class CommunityAdmin:
             "voice": _clean_line(raw_profile.get("voice"), "Giọng viết", 600, required=True),
             "when_to_skip": _clean_line(raw_profile.get("when_to_skip"), "Khi bỏ lượt", 600, required=True),
         }
+        style = _clean_line(raw_profile.get("image_style", ((existing or {}).get("profile") or {}).get("image_style")), "Phong cách hình", 600)
+        if style:
+            profile["image_style"] = style
         raw_former = payload.get("former_display_names", existing.get("former_display_names", []) if existing else [])
         if isinstance(raw_former, str):
             former = [_clean_line(x, "Tên cũ", 80) for x in raw_former.split(",") if x.strip()]
@@ -554,7 +557,8 @@ class CommunityAdmin:
     def get_topics(self) -> dict:
         folder = self.runtime_config_path.parent
         video_counts = self._video_topic_counts(folder)
-        return dict(topics.view(folder, video_counts=video_counts), trending=trends.view(folder), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
+        return dict(topics.view(folder, video_counts=video_counts), trending=trends.view(folder),
+                    image_style=dict(decision.load(folder, decision.IMAGES), default=decision.IMAGES.read_text("utf-8").strip(), longest=decision.LONGEST), deciding=decision.read(folder)["enabled"], dnas=self._dnas(),
                     limits=dict(title=topics.TITLE, brief=topics.BRIEF, note=topics.NOTE, post_title=topics.POST_TITLE, post_text=topics.POST_TEXT))
 
     def _dnas(self) -> list[str]:
@@ -598,6 +602,11 @@ class CommunityAdmin:
                 except (OSError, ReelStoreError):
                     pass
             return "Xóa chủ đề"
+        if part == "image-style" and method == "PUT" and key is None:
+            if not isinstance(payload, dict) or payload.keys() != {"text"}:
+                raise ValueError("Dữ liệu style hình không hợp lệ.")
+            decision.store(folder, decision.IMAGES, payload["text"])
+            return "Đổi style hình (image-style.md)"
         if part == "topic-posts" and method == "PUT" and key is not None and isinstance(payload, dict) and payload.get("action") in ("redraw", "drop"):
             return topics.change_images(folder, key, payload)
         if part == "topic-posts" and method == "PUT" and key is not None:

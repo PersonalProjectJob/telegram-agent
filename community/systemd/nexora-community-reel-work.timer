@@ -1,0 +1,9 @@
+[Unit]
+Description=Check every five minutes for Reels the owner asked for
+
+[Timer]
+OnCalendar=*-*-* *:04/5:00 Asia/Ho_Chi_Minh
+Persistent=false
+
+[Install]
+WantedBy=timers.target
