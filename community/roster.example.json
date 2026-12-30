@@ -1,9 +1,6 @@
 {
   "owner": "AlexChu",
   "host": "gw-01",
-  "mode": "draft",
-  "model": "qwen3.5:9b",
-  "publication_enabled": false,
   "runbook_version": "v1.0.22",
   "accounts": [
     {
@@ -219,10 +216,5 @@
         "Anh Ba"
       ]
     }
-  ],
-  "cases": [
-    "Luồng giả lập: khách tới theo giờ cũ dù tiệm đã nhắn đổi giờ. Một người đề nghị ghi cả giờ cũ và giờ mới. Người khác hỏi ai theo dõi phản hồi lúc đổi ca.",
-    "Luồng giả lập: ảnh mẫu nail lên màu khác dưới đèn quầy và ánh sáng ban ngày. Có người đề nghị chụp thử ở cùng một chỗ. Chủ bài hỏi nên diễn đạt khác biệt với khách thế nào.",
-    "Luồng giả lập: tiệm thử sổ bàn giao mới nhưng hai ca ghi trùng việc. Có người muốn một người chốt việc, người khác muốn cả hai ca xác nhận. Chưa có số liệu thời gian."
   ]
 }

@@ -43,10 +43,8 @@ class CommunityConfig:
     sessions_dir: Path | None = None
     events_path: Path | None = None
     runtime_config_path: Path | None = None
-    draft_timer: str = "nexora-community-draft.timer"
     dryrun_service: str = "nexora-community-dryrun.service"
     audit_service: str = "nexora-community-audit.service"
-    draft_service: str = "nexora-community-draft.service"
 
 
 @dataclass
@@ -172,10 +170,8 @@ def _management(raw: object, base: Path) -> ManagementConfig:
             raise ConfigError("management.community.bot_id must be a valid bot id")
         unit_fields = {}
         for key, default_val, suffix in (
-            ("draft_timer", "nexora-community-draft.timer", ".timer"),
             ("dryrun_service", "nexora-community-dryrun.service", ".service"),
             ("audit_service", "nexora-community-audit.service", ".service"),
-            ("draft_service", "nexora-community-draft.service", ".service"),
         ):
             val = c.get(key, default_val)
             if not isinstance(val, str) or not valid_unit(val) or not val.endswith(suffix):

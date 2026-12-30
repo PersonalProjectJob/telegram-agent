@@ -64,16 +64,17 @@
 
 /* Agent accounts */
 #agent-panel { margin-bottom:var(--sp-3); }
-.agent-row { display:grid; grid-template-columns:minmax(0,1.2fr) 170px minmax(0,1.4fr) 190px; gap:12px; align-items:center; padding:12px 16px; }
+.agent-row { display:grid; grid-template-columns:minmax(0,1.1fr) 150px minmax(0,1.4fr) 232px; gap:12px; align-items:center; padding:12px 16px; }
 .agent-row + .agent-row { border-top:1px solid var(--border); }
 .ai-section > div:has(> .agent-row) { padding:0; }
 .agent-tools { display:grid; gap:12px; }
 .agent-tools[hidden] { display:none; }
 .agent-actions, .agent-answer { display:flex; flex-wrap:wrap; gap:8px; }
-.agent-row .agent-actions { justify-content:flex-end; }
+.agent-row .agent-actions { justify-content:flex-end; flex-wrap:nowrap; }
+.agent-row .agent-actions .btn { flex:none; white-space:nowrap; }
 .agent-answer input { flex:1 1 220px; min-width:0; }
 .agent-code { font-size:1.5rem; font-weight:700; letter-spacing:.08em; user-select:all; }
-@media(max-width:700px) {
+@media(max-width:1000px) {
   .agent-row { grid-template-columns:minmax(0,1fr) auto; }
   .agent-row .agent-actions { grid-column:1 / -1; justify-content:flex-start; }
 }
@@ -100,6 +101,9 @@
 .model-mark { flex:none; display:grid; place-items:center; width:30px; height:30px; border-radius:50%; background:var(--muted); font-weight:700; }
 .model-face { display:grid; min-width:0; overflow-wrap:anywhere; white-space:normal; }
 .model-foot { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:flex-end; }
+.model-save { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-top:var(--sp-2); padding:12px 16px; z-index:2; }
+.model-save-what { display:grid; gap:2px; flex:1 1 200px; min-width:0; }
+.model-save .error-text { margin:0; font-size:var(--t-xs); }
 .model-results { display:grid; gap:4px; margin-right:auto; min-width:0; overflow-wrap:anywhere; font-size:var(--t-xs); }
 .model-results .error-text { margin:0; font-size:inherit; }
 .vendor-logo { flex:none; display:block; width:20px; height:20px; }
@@ -141,3 +145,6 @@
   .model-effort { grid-template-columns:minmax(0,1fr) auto; gap:0 var(--sp-2); }
   .model-effort input { grid-column:1 / -1; grid-row:2; }
 }
+/* Messages stay clear of the save bar. */
+body:has(.model-save) .toast { bottom:104px; }
+@media(max-width:700px) { body:has(.model-save) .toast { bottom:144px; } }

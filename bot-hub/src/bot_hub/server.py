@@ -343,19 +343,20 @@ class Handler(BaseHTTPRequestHandler):
     def _models(self, operation: str, payload: object) -> None:
         """Choose, restore or try the models of a task."""
         models = self.server.models
-        fields = {"save": {"task", "refs"}, "trial": {"task", "refs"}, "restore": {"task"}}.get(operation)
+        fields = {"save": {"changes"}, "trial": {"task", "refs"}, "restore": {"task"}}.get(operation)
         if models is None or fields is None:
             return self._error(404, "Không tìm thấy.")
         if not isinstance(payload, dict) or payload.keys() != fields:
             return self._error(400, "Dữ liệu không hợp lệ.")
-        task = payload["task"] if isinstance(payload["task"], str) else ""
+        task = payload["task"] if isinstance(payload.get("task"), str) else ""
         action, target = "model:" + operation, task[:40] or "model"
         try:
             if operation == "trial":
                 models.trial(task, payload["refs"], lambda ok, message: self._audit(action, target, ok, message))
             else:
-                refs = models.save(task, payload["refs"]) if operation == "save" else models.restore(task)
-                self._audit(action, target, True, " → ".join(" ".join(filter(None, ref.values())) for ref in refs) or "Không dùng model")
+                saved = models.save(payload["changes"]) if operation == "save" else {task: models.restore(task)}
+                for name, refs in saved.items():
+                    self._audit(action, name, True, " → ".join(" ".join(filter(None, ref.values())) for ref in refs) or "Không dùng model")
         except AccountError as error:
             self._audit(action, target, False, str(error))
             return self._error(error.status, str(error))
@@ -475,10 +476,9 @@ class Handler(BaseHTTPRequestHandler):
             mapping = {
                 "dryrun": mgmt.community.dryrun_service,
                 "audit": mgmt.community.audit_service,
-                "draft": mgmt.community.draft_service,
             }
             if kind not in mapping:
-                return self._error(400, "Loại log không hợp lệ (dryrun|audit|draft).")
+                return self._error(400, "Loại log không hợp lệ (dryrun|audit).")
             raw_lines = (qs.get("lines") or ["80"])[0]
             try:
                 lines_n = int(raw_lines)
@@ -786,16 +786,6 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 self._audit(f"persona:{method.lower()}", dna, False, str(error))
                 return self._error(400, str(error))
-        if path == "/api/community/settings" and method == "PUT":
-            if self.server.community_admin is None:
-                return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
-            try:
-                result = self.server.community_admin.update_settings(payload)
-                self._audit("community:settings", "roster.json", True, "Cập nhật cấu hình chung")
-                return self._json(200, result)
-            except ValueError as error:
-                self._audit("community:settings", "roster.json", False, str(error))
-                return self._error(400, str(error))
         if path == "/api/community/decision" and method == "PUT":
             if self.server.community_admin is None:
                 return self._error(404, "Quản trị Nexora Community chưa được cấu hình.")
@@ -831,10 +821,9 @@ class Handler(BaseHTTPRequestHandler):
             mapping = {
                 "dry_run": mgmt.community.dryrun_service,
                 "audit": mgmt.community.audit_service,
-                "draft_now": mgmt.community.draft_service,
             }
             if action not in mapping:
-                return self._error(400, "Hành động không hợp lệ (dry_run|audit|draft_now).")
+                return self._error(400, "Hành động không hợp lệ (dry_run|audit).")
             unit_name = mapping[action]
             done, message = self.server.hub.systemd.control(unit_name, "user", "run_now")
             self._audit(f"community:{action}", unit_name, done, message)

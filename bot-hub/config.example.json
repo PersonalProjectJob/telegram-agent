@@ -15,10 +15,8 @@
       "sessions_dir": "/data/repos/nexora-bot-hub/data/community-prod/sessions",
       "events_path": "/data/repos/nexora-bot-hub/data/community-prod/rotation/events.jsonl",
       "runtime_config_path": "/data/repos/nexora-bot-hub/data/community-prod/runtime-config.json",
-      "draft_timer": "nexora-community-draft.timer",
       "dryrun_service": "nexora-community-dryrun.service",
-      "audit_service": "nexora-community-audit.service",
-      "draft_service": "nexora-community-draft.service"
+      "audit_service": "nexora-community-audit.service"
     }
   },
   "bots": [

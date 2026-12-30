@@ -20,6 +20,7 @@ RUNBOOK = ROOT / "runbook.md"
 PARALLEL = 5
 TOPICS = ("Technique", "Tools & equipment", "Customer care", "Business", "Health & safety", "Other")
 PROMPT_VERSION = "nexora-live-20261123.2"
+INACTIVE = {"pending", "disabled"}  # the owner's switch for a persona in Bot Hub
 TERMINAL = {"verified", "already_present", "skip", "blocked", "no_session",
             "not_reviewed", "draft_error", "identity_error", "target_changed",
             "target_unavailable", "publish_error", "target_deferred", "dry_run"}
@@ -919,6 +920,22 @@ def open_cycle(roster, window, scheduled, allow_new):
         prod.save(index_path, {"window": window, "cycle": slot})
     return path, state
 
+def leave_cycle(path, state, active):
+    """Takes personas that were removed, renamed or switched off out of a running cycle.
+
+    Their entries stay, because later posts are compared with them. A new persona joins with the next cycle.
+    """
+    gone = [dna for dna in state["order"] if dna not in active]
+    for dna in gone:
+        item = state["entries"][dna]
+        if item["status"] in {"sending", "reconcile_required"}:
+            item.update(status="reconcile_required", auto_rechecked=True)
+        elif item["status"] not in PROCESSED:
+            item.update(status="skip", reason="DNA đã tắt hoặc không còn trong danh sách")
+    if gone:
+        state["order"] = [dna for dna in state["order"] if dna in active]
+        prod.save(path, state)
+
 def acquire_model(lock, until):
     while True:
         try:
@@ -1146,7 +1163,7 @@ def process_batch(path, state, accounts, roster, deadline, dry_run, recent):
         if len(followups) < len(pending):
             posts = None
             excluded = used | recent.keys()
-            for reader in [*pending, *[a for a in roster if a not in pending and session(a).is_file()]]:
+            for reader in [*pending, *[a for a in roster if a not in pending and a.get("activation") not in INACTIVE and session(a).is_file()]]:
                 try:
                     with watch_source(slot):
                         fresh = capture(reader, known_authors, excluded | history.keys())
@@ -1287,22 +1304,22 @@ def run(args):
         return
     if args.dry_run:
         window += "-dry"
-    path, state = open_cycle(roster, window, not (args.start_now or args.dry_run), allow_new)
+    accounts_by_dna = {account["dna"]: account for account in roster if account.get("activation") not in INACTIVE}
+    path, state = open_cycle(list(accounts_by_dna.values()), window, not (args.start_now or args.dry_run), allow_new)
     if state is None:
         return
+    leave_cycle(path, state, accounts_by_dna)
     recheck = pending_rechecks(state)
     if cycle_complete(state) and not recheck:
         return
-    accounts_by_dna = {account["dna"]: account for account in roster}
-    if (len(state["order"]) != len(roster) or set(state["order"]) != set(accounts_by_dna)
-            or set(state["entries"]) != set(accounts_by_dna)):
-        raise ValueError("cycle_roster_mismatch")
+    if len(set(state["order"])) != len(state["order"]) or not set(state["order"]) <= set(state["entries"]):
+        raise ValueError("invalid_cycle")
     accounts = [accounts_by_dna[dna] for dna in state["order"]]
     slot = state["slot"]
     deadline = time.monotonic() + 460
     agy.begin_run(f"{slot}-{time.time_ns()}")
     report(slot, None, "started",
-           reason=f"{PROMPT_VERSION} · {len(roster)} DNA · tối đa {PARALLEL} AGY · lịch {window}")
+           reason=f"{PROMPT_VERSION} · {len(accounts)} DNA · tối đa {PARALLEL} AGY · lịch {window}")
     diagnostics = []
     recent = post_activity(slot)
     try:

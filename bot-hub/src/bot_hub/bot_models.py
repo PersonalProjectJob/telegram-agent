@@ -47,7 +47,7 @@ ONLY = {"deals.research": {"deepseek": ["deepseek-flash"]}}
 # Claude Code has no list command. Its aliases always mean the newest model.
 CLAUDE = [dict(id="opus", efforts=LEVELS), dict(id="sonnet", efforts=LEVELS), dict(id="haiku", efforts=[]),
           dict(id="fable", efforts=LEVELS)]
-REASONS = {"cap": "Đã chạm trần chi phí tháng của khóa này", "quota": "Hết hạn mức", "auth": "Chưa đăng nhập hoặc phiên đã hết hạn", "timeout": "Quá thời gian chờ",
+REASONS = {"cap": "Đã chạm trần chi phí tháng của khóa này", "quota": "Hết hạn mức", "auth": "Chưa đăng nhập hoặc phiên đã hết hạn", "timeout": "Quá thời gian chờ", "busy": "Hãng đang quá tải, thử lại sau",
            "not_installed": "Máy chủ chưa cài CLI của hãng này", "bad_answer": "Trả lời sai định dạng",
            "cli_failure": "Hãng từ chối hoặc CLI bị lỗi"}
 FAILED = "Chưa chạy thử được. Hãy thử lại."
@@ -160,19 +160,29 @@ class BotModels:
         raw["vendors" if service == "deals" else name] = refs
         _atomic_write_json(self.files[service], raw)
 
-    def save(self, task: object, raw: object) -> list[dict]:
-        service, _ = self._task(task)
-        refs = self._refs(task, raw)
-        if not refs and service == "community":
-            raise AccountError(400, "Tác vụ này cần một model chính.")
+    def save(self, changes: object) -> dict[str, list[dict]]:
+        """Saves one or more tasks. Nothing is written when one of them is refused."""
+        if not isinstance(changes, dict) or not changes:
+            raise AccountError(400, "Chưa có thay đổi để lưu.")
+        wanted = {}
+        for task, raw in changes.items():
+            service, _ = self._task(task)
+            try:
+                wanted[task] = self._refs(task, raw)
+                if not wanted[task] and service == "community":
+                    raise AccountError(400, "Tác vụ này cần một model chính.")
+            except AccountError as error:
+                raise AccountError(error.status, f"{TASKS[task][0]}: {error}") from None
         with self.lock:
-            old = self._saved(task)
-            if refs == old:
-                return refs
-            kept = _read_json(self.previous, {})
-            _atomic_write_json(self.previous, {**(kept if isinstance(kept, dict) else {}), task: old})
-            self._write(task, refs)
-        return refs
+            old = {task: self._saved(task) for task in wanted}
+            changed = {task: refs for task, refs in old.items() if refs != wanted[task]}
+            if changed:
+                kept = _read_json(self.previous, {})
+                _atomic_write_json(self.previous, {**(kept if isinstance(kept, dict) else {}), **changed})
+            for task in sorted(wanted, key="community.plan".__eq__):  # last: without its own choice it follows the draft
+                if wanted[task] != self._saved(task):
+                    self._write(task, wanted[task])
+        return wanted
 
     def restore(self, task: object) -> list[dict]:
         """Back to the choice before the last save. Doing it twice returns to where it was."""
@@ -180,7 +190,7 @@ class BotModels:
         kept = _read_json(self.previous, {})
         if not isinstance(kept, dict) or task not in kept:
             raise AccountError(409, "Chưa có lần lưu trước.")
-        return self.save(task, kept[task])
+        return self.save({task: kept[task]})[task]
 
     # What can be chosen
 

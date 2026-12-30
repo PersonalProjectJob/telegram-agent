@@ -105,17 +105,6 @@ class Hub:
                     "bot_id": entry.id,
                     "description": entry.description,
                 })
-        mgmt = self.config.management
-        if mgmt.enabled and mgmt.community and mgmt.community.draft_timer:
-            draft_unit = mgmt.community.draft_timer
-            if draft_unit not in seen:
-                seen.add(draft_unit)
-                timers.append({
-                    "unit": draft_unit,
-                    "label": "Nexora Community (Draft AGY)",
-                    "bot_id": mgmt.community.bot_id,
-                    "description": "Lịch chạy batch soạn nháp AGY tự động.",
-                })
         return timers
 
     def bot_target(self, bot_id: str) -> tuple[BotEntry, str, str] | None:

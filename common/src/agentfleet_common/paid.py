@@ -19,13 +19,13 @@ except ImportError:  # started by its path
 KEYS = Path.home() / ".config/bot-agents"
 HOSTS = {"deepseek": "api.deepseek.com", "gemini": "generativelanguage.googleapis.com"}
 TEXT = {"auth": "the API key was refused", "quota": "out of credit or rate limited", "timeout": "no answer in time",
-        "cap": "the monthly cost cap set in Bot Hub is reached", "cli_failure": "no usable answer"}
+        "cap": "the monthly cost cap set in Bot Hub is reached", "busy": "the vendor is overloaded", "cli_failure": "no usable answer"}
 
 
 def failure(status: int, raw: bytes) -> str:
     if status in (401, 403) or status == 400 and b"API_KEY_INVALID" in raw:
         return "auth"
-    return "quota" if status in (402, 429) else "timeout" if status == 504 else "cli_failure"
+    return "quota" if status in (402, 429) else "timeout" if status == 504 else "busy" if status in (503, 529) else "cli_failure"
 
 
 def deepseek(model, effort, web, prompt, key):
