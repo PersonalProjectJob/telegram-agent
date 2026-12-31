@@ -76,6 +76,7 @@ TOPIC_MAX = 300
 ANGLE_MAX = 400
 NOTE_MAX = 500
 REQUEST_MAX = 2000
+PLACES = ("story", "reel")  # where the clip goes; '' is from before there was a choice and means reel
 VIDEO_PROMPT_MIN, VIDEO_PROMPT_MAX = 20, 1250
 ERROR_MAX = 500
 
@@ -322,7 +323,7 @@ class ReelStore:
             if "topic_id" not in cols:
                 db.execute("ALTER TABLE reels ADD COLUMN topic_id INTEGER")
             for name, kind in (("request", "TEXT NOT NULL DEFAULT ''"), ("script_json", "TEXT NOT NULL DEFAULT ''"),
-                               ("script_ok", "INTEGER NOT NULL DEFAULT 0")):
+                               ("script_ok", "INTEGER NOT NULL DEFAULT 0"), ("place", "TEXT NOT NULL DEFAULT ''")):
                 if name not in cols:
                     try:
                         db.execute(f"ALTER TABLE reels ADD COLUMN {name} {kind}")
@@ -647,9 +648,12 @@ class ReelStore:
         caption: str | None = None,
         hashtags: str | None = None,
         review_note: str = "",
+        place: object = "story",
         now: datetime | None = None,
     ) -> dict:
         validate_reel_id(reel_id)
+        if place not in PLACES:
+            raise ReelStoreError("Nơi đăng không hợp lệ.", status=400)
         note_clean = _clean_text(review_note, "Ghi chú duyệt", NOTE_MAX)
         stamp_iso = now_vn(now).isoformat()
         with closing(self._connect()) as db:
@@ -669,10 +673,10 @@ class ReelStore:
                 new_hashtags = _clean_text(hashtags, "Hashtags", HASHTAGS_MAX) if hashtags is not None else row["hashtags"]
                 db.execute(
                     """UPDATE reels SET
-                        updated_at=?, title=?, caption=?, hashtags=?, status='approved',
+                        updated_at=?, title=?, caption=?, hashtags=?, place=?, status='approved',
                         revision=revision+1, review_note=?, approved_at=?, error_reason=''
                        WHERE id=?""",
-                    (stamp_iso, new_title, new_caption, new_hashtags, note_clean, stamp_iso, reel_id),
+                    (stamp_iso, new_title, new_caption, new_hashtags, place, note_clean, stamp_iso, reel_id),
                 )
                 record = _row_to_dict(self._fetch_one(db, reel_id))
                 db.execute("COMMIT")

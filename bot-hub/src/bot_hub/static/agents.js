@@ -32,7 +32,7 @@ const BotAgents = (() => {
     tools=el('div',{class:'agent-tools',hidden:'true'});
     $('agent-panel').replaceChildren(el('section',{class:'card ai-section'},
       el('div',{class:'ai-head'},el('h2',null,'Tài khoản Agent'),button('Kiểm tra lại',()=>load(true))),
-      el('div',null,text('Codex, Claude và agy đăng nhập bằng gói thuê bao. DeepSeek và Gemini API dùng khóa, tính tiền theo lượng dùng. Mỗi hãng một tài khoản.')),
+      el('div',null,text('Codex, Claude và agy đăng nhập bằng gói thuê bao. DeepSeek và Gemini API dùng khóa, tính tiền theo lượng dùng. Mỗi gói thuê bao thêm được nhiều tài khoản: bot dùng tài khoản đứng đầu, hết hạn mức thì tự chuyển sang tài khoản kế tiếp.')),
       rows,tools));
     $('agent-panel').hidden=false;
   }
@@ -43,8 +43,17 @@ const BotAgents = (() => {
     renderJob();
   }
 
-  function openForm(action,vendor) {
+  const clock = at => {
+    const at7=new Date((at+7*3600)*1000).toISOString(); // the time of Vietnam, like everywhere on this Hub
+    return at7.slice(11,16)+' ngày '+at7.slice(8,10)+'/'+at7.slice(5,7);
+  };
+  const called = account => account.account || (account.id==='main' ? 'Tài khoản mặc định' : 'Tài khoản '+account.id.slice(0,4));
+  const spent = account => account.rest.some(r=>r.why==='quota') || account.usage?.length>0 && account.usage.every(u=>!u.left);
+  const usable = account => account.state==='on' && !account.rest.length && !spent(account);
+
+  function openForm(action,vendor,account=null) { // account: one of the list, 'new', or null for an API key
     form={action,vendor};
+    const adding=account==='new' && vendor.state==='on', several=vendor.accounts?.length>1, whose=account && account!=='new' ? ' · '+called(account) : '';
     const connect=action==='connect', limit=action==='cap', [maker,site,link]=keyed[vendor.id]||[];
     const key=connect && vendor.key && el('input',{id:'agent-key',type:'password',autocomplete:'off',maxlength:'210',required:'true'});
     const cap=(limit || key) && el('input',{id:'agent-cap',type:'number',min:'0',max:'1000',step:'0.01',required:'true',value:String(vendor.spend?.cap ?? 10)});
@@ -56,10 +65,10 @@ const BotAgents = (() => {
       currency.addEventListener('change',()=>{ cap.max=String(highest[currency.value]); cap.value=''; cap.focus(); }); // 10 USD is not 10 CNY
     }
     const error=el('p',{class:'error-text',role:'alert'});
-    const submit=el('button',{type:'submit',class:'btn '+(connect||limit?'primary':'danger')},limit?'Lưu trần':connect?'Kết nối':'Gỡ tài khoản');
-    const verb=limit?'Trần chi phí · ':connect?'Kết nối ':'Gỡ ';
-    const node=el('form',{class:'modal-form','aria-label':verb+vendor.label},
-      el('strong',null,verb+vendor.label),
+    const submit=el('button',{type:'submit',class:'btn '+(connect||limit?'primary':'danger')},limit?'Lưu trần':connect?(adding?'Thêm tài khoản':'Kết nối'):'Gỡ tài khoản');
+    const verb=limit?'Trần chi phí · ':adding?'Thêm tài khoản ':connect?'Kết nối ':'Gỡ ';
+    const node=el('form',{class:'modal-form','aria-label':verb+vendor.label+whose},
+      el('strong',null,verb+vendor.label+whose),
       el('p',null,limit
         ? 'Tổng tiền của khóa này trong một tháng, cộng dồn mọi lần gọi của tất cả bot. Khi hết phần còn lại, bot không gọi nữa và chuyển sang model dự phòng cho tới đầu tháng sau.'
         : vendor.key
@@ -67,8 +76,9 @@ const BotAgents = (() => {
             +(vendor.id==='gemini'?' Hãy tạo khóa trong đúng dự án được nhận khoản tín dụng hằng tháng.':'')
           :'Xóa khóa khỏi máy chủ. Khóa vẫn còn hiệu lực tại '+maker+' cho tới khi bạn xóa ở đó.')
         : connect
-        ? (vendor.state==='on'?'Đăng nhập mới sẽ thay tài khoản đang dùng khi hoàn tất. ':'')+'Áp dụng cho lần chạy tiếp theo của '+vendor.used_by+'.'
-        : 'Xóa đăng nhập khỏi máy chủ. '+vendor.used_by+' sẽ không gọi được hãng này cho tới khi kết nối lại.'),
+        ? (adding?'Tài khoản mới đứng cuối danh sách, các tài khoản đang có giữ nguyên. ':account?.state==='on'?'Đăng nhập mới sẽ thay tài khoản này khi hoàn tất. ':'')+'Áp dụng cho lần chạy tiếp theo của '+vendor.used_by+'.'
+        : 'Xóa đăng nhập này khỏi máy chủ. '+(several?'Bot dùng các tài khoản còn lại.':vendor.used_by+' sẽ không gọi được hãng này cho tới khi kết nối lại.')),
+      adding && el('p',null,'Trình duyệt có thể tự chọn tài khoản cũ. Hãy sao chép đường dẫn và mở trong cửa sổ ẩn danh, rồi đăng nhập bằng tài khoản khác. Điều khoản của hãng có thể hạn chế việc dùng nhiều tài khoản để tăng hạn mức.'),
       !vendor.key && data.managed.length>0 && el('p',null,'Listener đang quản lý phân bổ model. Khi đổi tài khoản, hãy đối chiếu lại tài khoản tại Listener trước khi chạy bot.'),
       key && el('div',{class:'field'},el('label',{for:'agent-key'},'Khóa API '+maker),key,
         el('a',{href:site,target:'_blank',rel:'noopener noreferrer'},link)),
@@ -81,7 +91,7 @@ const BotAgents = (() => {
       submit.disabled=true;
       error.textContent='';
       notice=null;
-      const body={vendor:vendor.id,...(key?{key:key.value}:{}),...(cap?{cap:cap.valueAsNumber,currency:currency?currency.value:'USD'}:{})};
+      const body={vendor:vendor.id,...(account?{account:account.id||'new'}:{}),...(key?{key:key.value}:{}),...(cap?{cap:cap.valueAsNumber,currency:currency?currency.value:'USD'}:{})};
       const failure=await send(action,body);
       if (failure===null) return;
       submit.disabled=false;
@@ -111,27 +121,54 @@ const BotAgents = (() => {
     }
   }
 
+  function accountRow(vendor,account,index,working) {
+    const several=vendor.accounts.length>1, resting=account.rest[0], first=vendor.accounts.find(usable);
+    const [label,tone]=account.state!=='on' ? states[account.state]
+      : resting?.why==='auth' ? ['Bị từ chối đăng nhập','bad'] : spent(account) ? ['Hết hạn mức','warn']
+      : account===first ? ['Đang dùng','good'] : ['Dự phòng',''];
+    const back=resting?.reset, said=account.usage?.some(u=>u.reset);
+    const details=[...(account.usage||[]).map(u=>u.name.replace(/ Models$/,'')+' còn '+u.left+'%'+(u.reset?', làm mới '+clock(u.reset):'')),
+      back && !said && 'Mở lại '+clock(back), resting && 'Bot thử lại lúc '+clock(Math.min(...account.rest.map(r=>r.until))), !account.usage?.length && account.method];
+    const actions=[
+      several && index>0 && button('Ưu tiên',()=>act('prefer',{vendor:vendor.id,account:account.id},actions[0])),
+      resting && button('Dùng lại ngay',()=>act('wake',{vendor:vendor.id,account:account.id},actions[1])),
+      (account.state!=='on' || resting?.why==='auth') && button('Kết nối lại',()=>openForm('connect',vendor,account)),
+      (account.state==='on' || several) && button('Gỡ',()=>openForm('logout',vendor,account))];
+    for (const node of actions) if (node) {
+      node.disabled=working;
+      node.setAttribute('aria-label',node.textContent+' '+vendor.label+' '+called(account));
+    }
+    return el('li',{class:'agent-row agent-account'},el('div',{class:'agent-name'},(several?(index+1)+'. ':'')+called(account)),
+      el('span',{class:'ai-pill '+tone},label),text(details.filter(Boolean).join(' · ')),el('div',{class:'agent-actions'},...actions));
+  }
+
   function renderRows() {
     const working=running();
     const signature=JSON.stringify([data.vendors,working && data.job.vendor]);
     if (signature===shownRows) return;
     shownRows=signature;
-    rows.replaceChildren(...data.vendors.map(vendor=>{
-      const [label,tone]=states[vendor.state];
+    rows.replaceChildren(...data.vendors.flatMap(vendor=>{
+      const accounts=vendor.accounts||[], on=vendor.state==='on', listed=accounts.length>1 || on || vendor.state==='unknown';
+      const [label,tone]=on && accounts.length && !accounts.some(usable) ? ['Hết hạn mức','warn'] : states[vendor.state];
       const busy=working && data.job.vendor===vendor.id;
       const actions=vendor.state==='missing' || vendor.outdated || busy ? [] : [
-        button(vendor.state==='on'?'Kết nối lại':'Kết nối',()=>openForm('connect',vendor),vendor.state==='on'?'':'primary'),
+        vendor.key ? button(on?'Kết nối lại':'Kết nối',()=>openForm('connect',vendor),on?'':'primary')
+          : button(on?'Thêm tài khoản':'Kết nối',()=>openForm('connect',vendor,'new'),on?'':'primary'),
         vendor.key && vendor.state!=='off' && button('Trần',()=>openForm('cap',vendor)),
-        (vendor.state==='on' || vendor.state==='invalid') && button('Gỡ',()=>openForm('logout',vendor))];
+        vendor.key && (on || vendor.state==='invalid') && button('Gỡ',()=>openForm('logout',vendor))];
       for (const node of actions) if (node) {
         node.disabled=working;
         node.setAttribute('aria-label',node.textContent+' '+vendor.label);
       }
-      return el('div',{class:'agent-row'},
+      const told=vendor.key ? [vendor.account,vendor.method,vendor.state!=='off' && spending(vendor.spend)]
+        : [vendor.damaged ? 'Danh sách tài khoản bị hỏng, bot chỉ dùng tài khoản mặc định' : listed && accounts.length+' tài khoản'+(accounts.length>1?', tự chuyển khi hết hạn mức':'')];
+      return [el('div',{class:'agent-row'},
         el('div',{class:'agent-who'},vendorLogo(vendor.id),el('div',{class:'ai-block'},el('strong',null,vendor.label),text(vendor.used_by?'Dùng cho '+vendor.used_by:'Chưa có bot nào dùng'))),
         el('span',{class:'ai-pill '+(busy?'warn':tone)},busy?'Đang kết nối':label),
-        text([vendor.account,vendor.method,vendor.key && vendor.state!=='off' && spending(vendor.spend),vendor.outdated && 'CLI bản cũ, chưa đăng nhập được từ Bot Hub'].filter(Boolean).join(' · ')),
-        el('div',{class:'agent-actions'},...actions));
+        text([...told,vendor.outdated && 'CLI bản cũ, chưa đăng nhập được từ Bot Hub'].filter(Boolean).join(' · ')),
+        el('div',{class:'agent-actions'},...actions)),
+        ...(listed && accounts.length && !vendor.outdated ? [el('ol',{class:'agent-accounts','aria-label':'Tài khoản '+vendor.label},
+          ...accounts.map((account,index)=>accountRow(vendor,account,index,working)))] : [])];
     }));
   }
 

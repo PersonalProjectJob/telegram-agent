@@ -84,22 +84,26 @@ def fixture():
 
 # Stands in for the three CLIs. It keeps "signed in" as an empty file and opens no real sign-in page.
 _CLI = """
-import sys, time
+import json, os, sys, time
 from pathlib import Path
 name, folder, *op = sys.argv[1:]
-mark = Path(folder, name)
-if 'logout' in op:
+own = os.environ.get(dict(codex='CODEX_HOME', claude='CLAUDE_CONFIG_DIR').get(name, 'HOME'), '')
+own = own if 'accounts' in Path(own).parts else ''  # a second account
+mark = Path(own, 'auth.json' if name == 'codex' else name) if own else Path(folder, name)
+if 'usage' in op:
+    print(json.dumps(dict(command=dict(data=dict(groups=[dict(name='Gemini Models', buckets=[
+        dict(remaining_fraction=.82 if own else 0, reset_time='2027-01-05T16:51:12Z')])])))))
+elif 'logout' in op:
     mark.unlink(missing_ok=True)
 elif 'status' in op or '--status' in op:
     on = mark.exists()
-    print('{"loggedIn": %s, "authMethod": "claude.ai", "email": "demo@example.com"}' % str(on).lower() if name == 'claude'
-          else 'Logged in using ChatGPT' if on else 'not signed in')
+    print('{"loggedIn": %s, "authMethod": "claude.ai", "email": "%s@example.com"}' % (str(on).lower(), Path(own).name or 'demo') if name == 'claude'
+          else 'not signed in' if not on else 'Logged in using ChatGPT' if name == 'codex' else 'Signed in as ' + (Path(own).name or 'demo') + '@example.com')
     sys.exit(not on)
 else:
     print('Open https://example.com/' + name + '\\nCode DEMO-12345' * (name == 'codex'), flush=True)
     if name == 'codex':
         time.sleep(8)
-        import os
         Path(os.environ['CODEX_HOME'], 'auth.json').write_text('{}')
     elif sys.stdin.readline().strip() != 'demo':
         sys.exit(1)
@@ -113,10 +117,11 @@ def agent_accounts():
     DeepSeek and Gemini take any key that ends in `demo`."""
     from dataclasses import replace
     import sys
-    from agentfleet_common import spend
+    from agentfleet_common import logins, spend
     from .agent_accounts import VENDORS, AgentAccounts, GeminiKeys, KeyStore, Launcher
     folder = tempfile.TemporaryDirectory(prefix="hub-agents-")
     spend.LEDGER = Path(folder.name)/"spend.sqlite3"
+    logins.ROOT = Path(folder.name)/"accounts"
     (Path(folder.name)/"claude").touch()
 
     class Demo(Launcher):

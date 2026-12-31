@@ -41,8 +41,8 @@ TASKS = {
                          "Kiểm tra bản nháp trước khi đăng. Bản nháp chưa được duyệt thì không đăng."),
     "community.similarity": ("Kiểm tra trùng ý", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
                              "So các bản nháp với nhau và với luồng để tìm ý trùng."),
-    "community.trends": ("Tìm xu hướng và nguồn", "Nexora Community", ("deepseek", "gemini"),
-                         "Tìm trên web các xu hướng để gợi ý chủ đề, và nguồn cho chủ đề OWNER thêm. Chưa chọn thì dùng model của Soạn nội dung nếu model đó tìm được web."),
+    "community.trends": ("Tìm xu hướng và nguồn", "Nexora Community", ("agy", "deepseek", "gemini"),
+                         "Tìm trên web các xu hướng để gợi ý chủ đề, và nguồn cho chủ đề OWNER thêm. Chưa chọn thì dùng model của Soạn nội dung nếu model đó tìm được web. Antigravity dùng hạn mức gói và chỉ tìm kiếm, nên bot tự mở trang nguồn để đối chiếu."),
     "community.reel": ("Kịch bản Reel", "Nexora Community", ("codex", "claude", "agy", "deepseek", "gemini"),
                        "Viết kịch bản, caption, phụ đề và mô tả cảnh cho Reel. Chưa chọn thì dùng model của Soạn nội dung."),
     "community.video": ("Tạo video Reel", "Nexora Community", ("gemini",),
@@ -228,7 +228,7 @@ class BotModels:
         command = self.accounts.launcher.find(self.accounts.vendors[vendor])
         if not command:
             return []
-        code, output = self.accounts.launcher.run([*command, *(("debug", "models") if vendor == "codex" else ("models",))], 20)
+        code, output = self.accounts.launcher.run([*command, *(("debug", "models") if vendor == "codex" else ("models",))], 20, self.accounts.signed_in(vendor))
         return [] if code else (codex_models if vendor == "codex" else agy_models)(output)
 
     def _models(self, vendor: str, account: str, fresh: bool) -> list[dict]:

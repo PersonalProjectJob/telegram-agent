@@ -18,10 +18,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 REELS = re.compile(r"https://api\.nexoratouch\.com/api/v1/community/reels(?:\?.*)?")
+STORIES = re.compile(r"https://api\.nexoratouch\.com/api/v1/community/stories(?:\?.*)?")
+STORY_LONGEST = 30  # seconds
 
 STEP_SLOW_MS = {
     "open_community": 8000,
     "open_reel_composer": 6000,
+    "open_story_composer": 6000,
     "attach_video": 6000,
     "wait_video_preview": 30000,
     "fill_caption": 5000,
@@ -203,7 +206,8 @@ def _is_reels(response, method: str) -> bool:
 
 def _posted_id(response) -> str:
     try:
-        return next((str(item["id"]) for item in _items(response.json()) if item.get("id")), "")
+        answer = response.json()
+        return answer if isinstance(answer, str) else next((str(item["id"]) for item in _items(answer) if item.get("id")), "")
     except Exception:  # noqa: BLE001 - the page may already have moved on; the Reels page decides then
         return ""
 
@@ -213,12 +217,39 @@ def _listed(page, url: str, posted: str, caption: str) -> str:
     same = lambda text: " ".join(str(text or "").split())
     for wait in (0, 5000, 10000):  # Nexora may still be preparing the video
         page.wait_for_timeout(wait)
+        page.goto("about:blank")  # an answer still on its way to the page before is not readable any more
         with page.expect_response(lambda response: _is_reels(response, "GET"), timeout=20000) as received:
             page.goto(url, wait_until="domcontentloaded", timeout=20000)
         for item in _items(received.value.json()):
-            if item.get("id") and (str(item["id"]) == posted if posted else same(item.get("caption")) == same(caption)):
+            if item.get("id") and (str(item["id"]) == posted or same(item.get("content")) == same(caption)):
                 return str(item["id"])
     return ""
+
+
+def _stories(answer, account: dict) -> dict:
+    """The video stories of this account, id -> when it was made."""
+    from . import rotation
+
+    mine = rotation.name_pattern(rotation.authors(account))
+    return {str(story["id"]): story.get("createdAt") for group in _items(answer) if mine.fullmatch(group.get("authorDisplayName") or "")
+            for story in group.get("stories") or [] if story.get("video")}
+
+
+def _new_story(page, url: str, account: dict, known: dict, posted: str) -> str:
+    """The id of a story that was not there before, or ''."""
+    for wait in (0, 5000, 10000):  # Nexora may still be preparing the video
+        page.wait_for_timeout(wait)
+        fresh = set(_story_list(page, url, account)) - set(known)
+        if posted in fresh or len(fresh) == 1:
+            return posted if posted in fresh else fresh.pop()
+    return ""
+
+
+def _story_list(page, url: str, account: dict) -> dict:
+    page.goto("about:blank")  # see _listed
+    with page.expect_response(lambda r: r.request.method == "GET" and bool(STORIES.fullmatch(r.url)), timeout=20000) as received:
+        page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    return _stories(received.value.json(), account)
 
 
 def _safe_screenshot(page, path: Path) -> Path | None:
@@ -241,6 +272,7 @@ def publish_reel_as_enduser(
     """Publish one Admin-approved Reel strictly via end-user Playwright UI + UX/Bug Probe."""
     from . import rotation, runner as prod, signin
 
+    story = reel.get("place") == "story"
     probe = UXBugProbe()
     submitted = False
     current_step = "open_community"
@@ -272,6 +304,47 @@ def publish_reel_as_enduser(
                             raise
                         page.goto(prod.ORIGIN + prod.account_route(account), wait_until="domcontentloaded", timeout=20000)
                         prod.feed(page, account)
+
+                if story:
+                    known = {}
+                    current_step = "open_story_composer"
+                    with probe.step(current_step):
+                        if (reel.get("duration_sec") or 0) > STORY_LONGEST:
+                            raise RuntimeError(f"Story chỉ nhận clip tối đa {STORY_LONGEST} giây.")
+                        home = prod.ORIGIN + prod.account_route(account)
+                        known = _story_list(page, home, account)
+                        prod.feed(page, account)
+                        page.get_by_role("button", name="Create story").first.click(timeout=8000)
+                        dialog = page.get_by_role("dialog", name="Create a story")
+                        dialog.wait_for(state="visible", timeout=8000)
+                    current_step = "attach_video"
+                    post = page.get_by_role("button", name="Post story", exact=True)
+                    with probe.step(current_step):
+                        dialog.locator('input[type="file"]').set_input_files(str(video_path))
+                        post.wait_for(state="visible", timeout=35000)
+                    current_step = "click_publish"
+                    with probe.step(current_step):
+                        if prod.guard(15):
+                            raise ReelDeferred("Source Mirror đang giữ khóa trước khi bấm Đăng Story.")
+                        answer, submitted = None, True
+                        try:
+                            with page.expect_response(lambda r: r.request.method == "POST" and bool(STORIES.fullmatch(r.url)), timeout=90000) as received:
+                                post.click(timeout=8000)  # the page uploads the video first
+                            answer = received.value
+                        except Exception as error:
+                            if type(error).__name__ != "TimeoutError":
+                                raise  # else the list of stories decides
+                        if answer and 400 <= answer.status < 500:
+                            submitted = False
+                            raise RuntimeError(f"Nexora từ chối Story (HTTP {answer.status}).")
+                        posted = _posted_id(answer) if answer and answer.ok else ""
+                    current_step = "verify_after_reload"
+                    with probe.step(current_step):
+                        pub_id = _new_story(page, home, account, known, posted)
+                        if not pub_id:
+                            raise RuntimeError("Đã bấm Post story nhưng chưa thấy Story của DNA." + (f" Mã Nexora trả về: {posted}." if posted else ""))
+                        proof_path = _safe_screenshot(page, Path(work_dir) / "publish-proof.png")
+                    return PublishOutcome(published_id=pub_id, published_url=home, ux_report=probe.build_report(), proof_path=proof_path)
 
                 current_step = "open_reel_composer"
                 with probe.step(current_step):

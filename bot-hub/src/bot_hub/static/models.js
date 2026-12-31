@@ -126,7 +126,7 @@ const BotModels = (() => {
       list.replaceChildren(...shown.map((row,i)=>{
         if (row.empty) return el('div',{id:'model-option-'+i,class:'model-option',role:'option'},el('span',{class:'model-name'},index?'Không có dự phòng':'Không dùng model'));
         const off=blocked(row.vendor,row.model);
-        const note=off?'Không tìm được web':!linked().includes(row.vendor)?'Chưa kết nối':!vendor || words.length?names[row.vendor]:'';
+        const note=off?(task().vendors.includes(row.vendor)?'Không tìm được web':'Chưa hỗ trợ ở tác vụ này'):!linked().includes(row.vendor)?'Chưa kết nối':!vendor || words.length?names[row.vendor]:'';
         return el('div',{id:'model-option-'+i,class:'model-option',role:'option','aria-disabled':off && 'true'},vendorLogo(row.vendor,row.model),
           el('span',{class:'model-name'},row.typed?'Dùng ID “'+row.model+'”':row.model || 'Mặc định của hãng'),note && el('small',null,note));
       }));

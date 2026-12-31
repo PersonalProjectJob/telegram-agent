@@ -67,6 +67,12 @@
 .agent-row { display:grid; grid-template-columns:minmax(0,1.1fr) 150px minmax(0,1.4fr) 232px; gap:12px; align-items:center; padding:12px 16px; }
 .agent-row + .agent-row { border-top:1px solid var(--border); }
 .ai-section > div:has(> .agent-row) { padding:0; }
+.agent-accounts { list-style:none; margin:0; padding:0 0 8px; }
+.agent-account { padding-block:8px; }
+.agent-row.agent-account .agent-actions { flex-wrap:wrap; }
+.agent-row.agent-account + .agent-account { border-top:0; }
+.agent-accounts + .agent-row { border-top:1px solid var(--border); }
+.agent-name { padding-left:32px; overflow-wrap:anywhere; }
 .agent-tools { display:grid; gap:12px; }
 .agent-tools[hidden] { display:none; }
 .agent-actions, .agent-answer { display:flex; flex-wrap:wrap; gap:8px; }
@@ -77,6 +83,9 @@
 @media(max-width:1000px) {
   .agent-row { grid-template-columns:minmax(0,1fr) auto; }
   .agent-row .agent-actions { grid-column:1 / -1; justify-content:flex-start; }
+  .agent-account > small { grid-column:1 / -1; }
+  .agent-row.agent-account .agent-actions { padding-left:32px; }
+  .agent-account > small { padding-left:32px; }
 }
 .login-dialog { width:min(760px,calc(100vw - 24px)); }
 .login-row { display:grid; grid-template-columns:minmax(0,1fr) 130px minmax(0,1.5fr); gap:4px 12px; align-items:center; padding:10px 0; border-top:1px solid var(--border); }

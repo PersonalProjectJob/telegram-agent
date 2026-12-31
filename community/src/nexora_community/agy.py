@@ -36,6 +36,8 @@ CLI_DEADLINE = 77
 CALL_WINDOW = 85
 FIRST = 40  # seconds a model may take while another one waits behind it
 RESTING: set = set()  # models that failed in this run; their fallback answers at once until the next run
+# While it searches: the search itself, its notes, and the tools that the rules of _search refuse.
+SEARCH_TOOLS = ("search_web", "update_steps", "read_file", "write_file", "edit_file", "run_command")
 CONTENT_POLICY = (
     "Chỉ chặn văn bản công khai thuộc một trong ba nhóm sau: "
     "insult_politics_religion_ethnicity là xúc phạm liên quan đến chính trị, tôn giáo hoặc dân tộc; "
@@ -185,22 +187,49 @@ def _command(choice: dict, prompt: str) -> tuple[list[str], str]:
     ], prompt
 
 
+def _search(choice: dict, prompt: str, field: str, seconds: float) -> list[str]:
+    """agy with its web search and nothing else. A rule makes it go on without a refused tool; without one it stops with no answer."""
+    schema = {"type": "object", "properties": {field: {"type": "array", "items": {"type": "object"}}}, "required": [field]}
+    deny = {"permissions": {"allow": [], "deny": [f"{name}(*)" for name in ("read_file", "write_file", "command", "mcp", "read_url", "browser")]}}
+    command = _command(choice, prompt)[0]
+    command[command.index("--print-timeout") + 1] = f"{max(1, int(seconds))}s"
+    return [*command, "--settings", json.dumps(deny), "--json-schema", json.dumps(schema)]
+
+
+def search(prompt: str, choice: dict, attempt, deadline: float, field: str) -> dict:
+    """What agy found on the web: an object whose `field` is a list. The accounts take turns as in `call`."""
+    return _invoke(prompt, threading.Event(), choice, attempt, deadline, field)
+
+
 def _environment() -> dict:
     """Without API keys and gateway addresses: some would silently replace the signed-in account."""
     return {key: value for key, value in os.environ.items()
             if not re.search(r"API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL", key, re.I)}
 
 
+def _logins(vendor: str):
+    """The module that knows the accounts of a subscription vendor. The Listener assigns accounts itself."""
+    if TELEMETRY or vendor in ("deepseek", "gemini"):
+        return None
+    try:
+        from agentfleet_common import logins
+    except ImportError:  # common/src is not on PYTHONPATH: the login the CLI has by itself
+        return None
+    return logins
+
+
 def _failure(hint: str) -> RuntimeError:
     for code, pattern in (
         ("cap", r"^cap\b"),  # the monthly cost cap of Bot Hub, from paid.py
         ("busy", r"^busy\b"),  # overloaded, from paid.py
-        ("quota", r"429|quota|rate.limit|usage.limit|resource.exhausted"),
-        ("auth", r"\bauth\b|authenticat|unauthorized|401|(?:required|please).*(?:sign|log).?in|not logged in"),
+        ("quota", r"\b429\b|quota|rate.limit|usage.limit|resource.exhausted"),
+        ("auth", r"\bauth\b|authenticat|unauthorized|\b401\b|(?:required|please).*(?:sign|log).?in|not logged in"),
         ("timeout", r"time.?out|timed.out|deadline"),
     ):
         if re.search(pattern, hint, re.I):
-            return RuntimeError(code)
+            error = RuntimeError(code)
+            error.hint = hint
+            return error
     return RuntimeError("cli_failure")
 
 
@@ -223,8 +252,28 @@ def _turns(stdout: str) -> list[dict]:
     return found
 
 
-def _invoke(prompt, stop, choice, attempt, deadline):
-    cmd, stdin = _command(choice, prompt)
+def _invoke(prompt, stop, choice, attempt, deadline, field=""):
+    """The accounts of the vendor in order: the next one when an account is out of quota or signed out."""
+    vendor, model = choice.get("vendor", "agy"), choice["model"]
+    logins = _logins(vendor)
+    if not logins:
+        return _once(prompt, stop, choice, attempt, deadline, {}, field)
+    failure = RuntimeError("quota")  # when every account rests
+    for account in logins.ready(vendor, model):
+        try:
+            return _once(prompt, stop, choice, attempt, deadline, logins.env(vendor, account), field)
+        except RuntimeError as error:
+            failure = error
+            if str(error) not in ("quota", "auth"):
+                raise
+            logins.rest(vendor, account, model, str(error), getattr(error, "hint", ""))
+            if deadline - time.monotonic() < 10:
+                break
+    raise failure
+
+
+def _once(prompt, stop, choice, attempt, deadline, account, field=""):
+    cmd, stdin = (_search(choice, prompt, field, deadline - time.monotonic()), "") if field else _command(choice, prompt)
     vendor = choice.get("vendor", "agy")
     if stop.is_set():
         raise RuntimeError("guard_stop")
@@ -235,7 +284,7 @@ def _invoke(prompt, stop, choice, attempt, deadline):
         with subprocess.Popen(
             cmd,
             cwd=cwd,
-            env=_environment(),
+            env={**_environment(), **account},
             stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -289,11 +338,14 @@ def _invoke(prompt, stop, choice, attempt, deadline):
     if isinstance(observed, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", observed):
         OBSERVED.add(observed)
         USED.add(vendor)
-    steps = [e.get("step_update", {}).get("step_type", "") for e in events if e.get("event") == "step_update"]
+    steps = [e.get("step_update", {}) for e in events if e.get("event") == "step_update"]
+    steps = [step.get("step_type", "") for step in steps if not (field and step.get("tool_name") in SEARCH_TOOLS)]
     if any(re.search(r"tool|command|shell|browser|mcp|file", step, re.I) for step in steps):
         raise RuntimeError("unexpected_tool_activity")
     if proc.returncode or result.get("status") != "SUCCESS":
         raise _failure(str(result.get("error") or "") + " " + stderr)
+    if field and isinstance(result.get("structured_output"), dict):
+        return result["structured_output"]
     return _parsed(result.get("response") or "")
 
 

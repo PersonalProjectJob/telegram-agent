@@ -5,9 +5,16 @@ RequiresMountsFor=/data
 [Service]
 Type=oneshot
 WorkingDirectory=/data/repos/nexora-bot-hub/community
-Environment=PYTHONPATH=/data/repos/nexora-bot-hub/community/src:/data/repos/nexora-bot-hub/common/src
+Environment=PYTHONPATH=/data/repos/nexora-bot-hub/community/src:/data/repos/nexora-bot-hub/common/src:/data/repos/nexora-bot-hub/deals/src
+# geckodriver and Firefox, for source pages that a plain request cannot read; as nexora-deals.service has it.
+Environment=PATH=%h/.local/share/bot-agents/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+# From bot-hub/scripts/install-agents.sh, the same program and login as Bot Hub.
+Environment=NEXORA_AGY_CLI=%h/.local/share/bot-agents/bin/agy
+Environment=AGY_CLI_DISABLE_AUTO_UPDATE=true
 Environment=NEXORA_COMMUNITY_DRAFT_DIR=/data/repos/nexora-bot-hub/data/community-draft
 Environment=NEXORA_COMMUNITY_PROD_DIR=/data/repos/nexora-bot-hub/data/community-prod
 ExecStart=/data/repos/nexora-bot-hub/data/community-prod/venv/bin/python -m nexora_community research
-TimeoutStartSec=10min
+TimeoutStartSec=15min
 UMask=0077
+# No NoNewPrivileges here: it stops Ubuntu's sandboxed Firefox (snap) from starting.
+MemoryMax=2G

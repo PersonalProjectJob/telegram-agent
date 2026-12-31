@@ -2,10 +2,14 @@
 
 The bots run as the same user, so they use the login the CLI saves. Links, codes and answers stay in memory:
 they reach no file, log or audit entry. The Hub never reads a credential. It only moves a finished Codex login.
+
+Codex, Claude and agy take several accounts, see agentfleet_common.logins. A new one joins the list when it is complete.
 """
 from __future__ import annotations
 
 import codecs
+from datetime import datetime
+import hashlib
 import http.client
 import json
 import math
@@ -22,11 +26,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentfleet_common import spend
+from agentfleet_common import logins, spend
 
 SIGN_IN = 15 * 60  # seconds; a Codex device code lives this long
 CHECK = 12  # below the 20 seconds after which the page gives up
 CACHE = 60
+MOST = 6  # accounts of one vendor
 OUTPUT = 64 * 1024
 # Any of these would silently replace the subscription login that is being checked or made.
 KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
@@ -102,6 +107,27 @@ def read_status(vendor: str, code: int, output: str) -> dict:
         if state == "on" and vendor == "codex":
             method = "Gói thuê bao" if "using chatgpt" in low else "Khóa API hoặc cách khác"
     return dict(state=state, method=method, account=masked(text) if state == "on" else None)
+
+
+def person(text: str) -> str | None:
+    """Tells the same account from another one with the same masked address. Never leaves this process."""
+    found = _EMAIL.search(plain(text))
+    return hashlib.sha256(found[0].lower().encode()).hexdigest() if found else None
+
+
+def read_usage(output: str) -> list[dict]:
+    """What `agy usage --json` says is left, one row for each group of models. It costs nothing."""
+    try:
+        groups = json.loads(output[output.index("{"):])["command"]["data"]["groups"]
+        rows = []
+        for group in groups[:6]:
+            bucket = min(group["buckets"], key=lambda b: float(b["remaining_fraction"]))
+            when = bucket.get("reset_time")
+            rows.append(dict(name=str(group["name"])[:40], left=round(100 * min(1, max(0, float(bucket["remaining_fraction"])))),
+                             reset=datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp() if when else None))
+        return rows
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return []
 
 
 def deepseek_balance(key: str) -> tuple[int, object]:
@@ -228,7 +254,8 @@ class Launcher:
 
     def start(self, command: list[str], extra: dict, limit: int, unit: str) -> subprocess.Popen:
         env = {key: value for key, value in os.environ.items() if key.upper() not in KEYS}
-        env.update({**PINNED, **extra}, PATH=self.path)
+        # systemd-run itself needs the real bus and home; the CLI gets `extra` from --setenv.
+        env.update({**PINNED, **({} if self.units else extra)}, PATH=self.path)
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         return subprocess.Popen(self.argv(command, extra, limit, unit), env=env, cwd=Path.home(), bufsize=0,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
@@ -252,9 +279,9 @@ class Launcher:
         except subprocess.TimeoutExpired:
             process.kill()
 
-    def run(self, command: list[str], limit: int = CHECK) -> tuple[int, str]:
+    def run(self, command: list[str], limit: int = CHECK, extra: dict | None = None) -> tuple[int, str]:
         unit = "bothub-agent-" + uuid.uuid4().hex
-        process = self.start(command, {}, limit, unit)
+        process = self.start(command, extra or {}, limit, unit)
         try:
             output, _ = process.communicate(timeout=limit)
             return process.returncode, output.decode("utf-8", "replace")
@@ -269,16 +296,16 @@ class Launcher:
 class Job:
     """One sign-in. A reader thread collects what the CLI prints, a second one waits for its end."""
 
-    def __init__(self, vendor: Vendor, command: list[str], launcher: Launcher, check, done) -> None:
+    def __init__(self, vendor: Vendor, command: list[str], launcher: Launcher, check, done, account: str = logins.MAIN) -> None:
         self.id, self.vendor, self.launcher = uuid.uuid4().hex, vendor, launcher
         self.unit = "bothub-login-" + self.id
         self.check, self.done = check, done
         self.lock = threading.Lock()
         self.raw, self.answered, self.cancelled, self.result = "", False, False, None
         self.home = self.stage = None
-        extra = {}
+        extra = {} if account == logins.MAIN else logins.env(vendor.id, account)
         if vendor.id == "codex":
-            self.home = launcher.codex_home()
+            self.home = Path(extra.get("CODEX_HOME") or launcher.codex_home())
             self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.stage = Path(tempfile.mkdtemp(prefix=".bothub-login-", dir=self.home))  # 0700, same file system
             extra["CODEX_HOME"] = str(self.stage)
@@ -324,10 +351,14 @@ class Job:
             elif late:
                 message = "Quá 15 phút chưa đăng nhập xong nên đã dừng."
             elif phase == "checking":
-                if self.check(self.vendor)["state"] == "on":
+                found = self.check(self.vendor)
+                if found.get("twice"):
+                    phase, message = "failed", f"Tài khoản {label} này đã có trong danh sách. Hãy đăng nhập bằng tài khoản khác."
+                elif found["state"] == "on":
                     phase, message = "done", f"Đã kết nối {label}."
                 else:
-                    phase, message = "failed", f"Đăng nhập xong nhưng chưa xác nhận được trạng thái {label}. Hãy bấm Kiểm tra lại."
+                    phase, message = "failed", f"Đăng nhập xong nhưng chưa xác nhận được trạng thái {label}. Hãy " + (
+                        "kết nối lại." if found.get("dropped") else "bấm Kiểm tra lại.")
         except Exception:  # noqa: BLE001 - the page must learn that it ended
             phase, message = "failed", f"Chưa lưu được đăng nhập {label} trên máy chủ."
         finally:
@@ -393,12 +424,28 @@ class AgentAccounts:
         self.lock = threading.Lock()  # guards job and cache, never held while a CLI runs
         self.job: Job | None = None
         self.busy = False  # a start or a sign-out
-        self.cache: dict[str, tuple[float, dict]] = {}
+        self.cache: dict[tuple[str, str], tuple[float, dict]] = {}
         self.versions = dict.fromkeys(self.vendors, 0)
 
-    def check(self, vendor: Vendor) -> dict:
+    @staticmethod
+    def order(vendor: Vendor) -> list[str]:
+        if vendor.key:
+            return [logins.MAIN]
+        try:
+            return logins.order(vendor.id)
+        except (OSError, ValueError):
+            raise AccountError(503, f"Không đọc được danh sách tài khoản {vendor.label} trên máy chủ.") from None
+
+    def _save_order(self, vendor: Vendor, accounts: list[str]) -> None:
+        try:
+            logins.save_order(vendor.id, accounts)
+        except OSError:
+            raise AccountError(503, f"Máy chủ chưa lưu được danh sách tài khoản {vendor.label}.") from None
+
+    def check(self, vendor: Vendor, account: str = logins.MAIN) -> dict:
         with self.lock:
             version = self.versions[vendor.id]
+        extra = {} if vendor.key else logins.env(vendor.id, account)
         command = None if vendor.key else self.launcher.find(vendor)
         if vendor.key:
             found = self.stores[vendor.id].status()
@@ -406,36 +453,75 @@ class AgentAccounts:
             found = dict(state="missing", method="", account=None)
         else:
             try:
-                code, output = self.launcher.run([*command, *vendor.status])
-                found = read_status(vendor.id, code, output)
+                with ThreadPoolExecutor(1) as pool:  # both at the same time, the page waits for them
+                    left = pool.submit(self._usage, vendor, account)
+                    code, output = self.launcher.run([*command, *vendor.status], CHECK, extra)
+                    found = read_status(vendor.id, code, output)
+                    found["usage"] = left.result() if found["state"] == "on" else []
+                if found["state"] == "on":
+                    found["person"] = person(output)
                 if vendor.id == "agy" and 'unexpected argument "login"' in output:
                     # Before 1.6 only its terminal screen signs in. Listing the models still tells whether it is.
-                    code, output = self.launcher.run([*command, "models"])
+                    code, output = self.launcher.run([*command, "models"], CHECK, extra)
                     state = "on" if code == 0 else "off" if "sign in" in output.lower() else "unknown"
                     found = dict(state=state, method="", account=None, outdated=True)
             except (OSError, subprocess.SubprocessError):
                 found = dict(state="unknown", method="", account=None)
         with self.lock:
             if version == self.versions[vendor.id]:  # not a reading from before a change
-                self.cache[vendor.id] = (time.monotonic(), found)
+                self.cache[vendor.id, account] = (time.monotonic(), found)
         return found
+
+    def _usage(self, vendor: Vendor, account: str) -> list[dict]:
+        """Only agy tells how much is left without a call to a model."""
+        command = self.launcher.find(vendor) if vendor.id == "agy" else None
+        try:
+            return read_usage(self.launcher.run([*command, "usage", "--json"], CHECK, logins.env(vendor.id, account))[1]) if command else []
+        except (OSError, subprocess.SubprocessError):
+            return []
+
 
     def _forget(self, vendor: Vendor) -> None:
         with self.lock:
             self.versions[vendor.id] += 1
-            self.cache.pop(vendor.id, None)
+            for key in [key for key in self.cache if key[0] == vendor.id]:
+                del self.cache[key]
 
     def view(self, fresh: bool = False) -> dict:
         now = time.monotonic()
         with self.lock:
             job = self.job
             known = {} if fresh else {key: value for key, (at, value) in self.cache.items() if now - at < CACHE}
-        missing = [vendor for key, vendor in self.vendors.items() if key not in known]
+        orders, damaged = {}, set()
+        for vendor in self.vendors.values():
+            try:
+                orders[vendor.id] = self.order(vendor)
+            except AccountError:  # the bots use this one then
+                orders[vendor.id] = [logins.MAIN]
+                damaged.add(vendor.id)
+        missing = [(vendor, a) for vendor in self.vendors.values() for a in orders[vendor.id] if (vendor.id, a) not in known]
         if missing:
-            with ThreadPoolExecutor(len(missing)) as pool:
-                known.update(zip([vendor.id for vendor in missing], pool.map(self.check, missing)))
-        return dict(vendors=[dict(known[v.id], id=v.id, label=v.label, used_by=v.used_by, key=v.key, **(self.spending(v) if v.key else {})) for v in self.vendors.values()],
+            with ThreadPoolExecutor(min(8, len(missing))) as pool:
+                known.update(zip([(vendor.id, a) for vendor, a in missing], pool.map(lambda pair: self.check(*pair), missing)))
+        return dict(vendors=[self._row(v, orders[v.id], known, v.id in damaged) for v in self.vendors.values()],
                     job=job.view() if job else None)
+
+    def _row(self, vendor: Vendor, order: list[str], known: dict, damaged: bool) -> dict:
+        accounts = [dict({key: value for key, value in known[vendor.id, a].items() if key != "person"}, id=a) for a in order]
+        best = next((row for row in accounts if row["state"] == "on"), accounts[0])
+        row = {key: value for key, value in best.items() if key not in ("id", "usage")}
+        row.update(id=vendor.id, label=vendor.label, used_by=vendor.used_by, key=vendor.key)
+        if vendor.key:
+            return dict(row, **self.spending(vendor))
+        for account in accounts:
+            account["rest"] = [dict(why=r["why"], model=r["model"], until=r["until"], reset=r.get("reset"))
+                               for r in logins.rests(vendor.id, account["id"])] if len(order) > 1 else []
+        return dict(row, accounts=accounts, damaged=damaged)
+
+    def signed_in(self, vendor_id: str) -> dict:
+        """The environment of the first signed-in account, to ask the CLI something."""
+        row = next(row for row in self.view()["vendors"] if row["id"] == vendor_id)
+        return next((logins.env(vendor_id, a["id"]) for a in row.get("accounts", ()) if a["state"] == "on"), {})
 
     @staticmethod
     def spending(vendor: Vendor) -> dict:
@@ -462,14 +548,39 @@ class AgentAccounts:
         except (OSError, sqlite3.Error):
             raise AccountError(503, "Máy chủ chưa lưu được trần chi phí.") from None
 
-    def connected(self, vendor_id: object) -> bool:
+    def connected(self, vendor_id: object, account: object = None) -> bool:
         """Whether connecting would replace a login or key. In doubt it would."""
         vendor = self.vendors.get(vendor_id) if isinstance(vendor_id, str) else None
         if vendor is None:
             return False
         if vendor.key:
             return self.stores[vendor.id].path.exists()
-        return next(row for row in self.view()["vendors"] if row["id"] == vendor.id)["state"] not in ("off", "missing")
+        if account == "new":
+            return False
+        row = next(row for row in self.view()["vendors"] if row["id"] == vendor.id)
+        return any(a["state"] not in ("off", "missing") for a in row["accounts"] if a["id"] == (account or logins.MAIN))
+
+    def _account(self, vendor: Vendor, account: object) -> str:
+        """One that is in the list. Without an id it is the login the CLI has by itself."""
+        account = logins.MAIN if account is None else account
+        if vendor.key and account != logins.MAIN or account not in self.order(vendor):
+            raise AccountError(400, "Tài khoản này không còn trong danh sách. Hãy bấm Kiểm tra lại.")
+        return account
+
+    def _place(self, vendor: Vendor) -> str:
+        """Where a new login goes: the default one when it is free, else a folder of its own."""
+        order = self.order(vendor)
+        if logins.MAIN not in order or self.check(vendor)["state"] == "off":
+            return logins.MAIN
+        if len(order) >= MOST:
+            raise AccountError(409, f"{vendor.label} đã có {MOST} tài khoản. Hãy gỡ bớt một tài khoản trước.")
+        root = logins.ROOT / vendor.id
+        for path in root.glob("*") if root.is_dir() else ():  # a sign-in that a restart of the Hub cut off
+            if logins.ID.fullmatch(path.name) and path.name not in order:
+                shutil.rmtree(path, ignore_errors=True)
+        account = uuid.uuid4().hex[:8]
+        logins.home(vendor.id, account).mkdir(mode=0o700, parents=True)
+        return account
 
     def _claim(self, vendor_id: object) -> tuple[Vendor, list[str]]:
         vendor = self.vendors.get(vendor_id) if isinstance(vendor_id, str) else None
@@ -479,7 +590,7 @@ class AgentAccounts:
         if command is None:
             raise AccountError(409, f"Máy chủ chưa cài {vendor.label}.")
         with self.lock:
-            if self.cache.get(vendor.id, (0, {}))[1].get("outdated"):
+            if self.cache.get((vendor.id, logins.MAIN), (0, {}))[1].get("outdated"):
                 raise AccountError(409, f"{vendor.label} trên máy chủ là bản cũ, chưa hỗ trợ đăng nhập từ Bot Hub.")
             if self.busy or self.job and self.job.result is None:
                 raise AccountError(409, "Đang kết nối một tài khoản khác. Hãy đợi xong rồi thử lại.")
@@ -487,7 +598,8 @@ class AgentAccounts:
         return vendor, command
 
     def connect(self, vendor_id: object, done=lambda vendor, phase: None, key: object = None,
-                cap: object = None, currency: object = "USD") -> None:
+                cap: object = None, currency: object = "USD", account: object = None) -> None:
+        """`account` is one of the list, or "new". Without it the login the CLI has by itself is made or replaced."""
         vendor, command = self._claim(vendor_id)
         if vendor.key:
             try:
@@ -501,12 +613,35 @@ class AgentAccounts:
                 self.busy = False
             return done(vendor.id, "done")
 
+        place, added = None, False
+
         def check(vendor):
+            nonlocal added
             self._forget(vendor)
-            return self.check(vendor)
+            found, order = self.check(vendor, place), self.order(vendor)
+            if found["state"] != "on":
+                return dict(found, dropped=place not in order)
+            if account == "new":
+                others = [self.check(vendor, a).get("person") for a in order if a != place]
+                if found.get("person") and found["person"] in others:
+                    if place == logins.MAIN:  # the others lose their folder in ended()
+                        self.launcher.run([*command, *vendor.logout], CHECK)
+                        self._forget(vendor)
+                    return dict(found, twice=True)
+            logins.wake(vendor.id, place)
+            if place not in order:
+                self._save_order(vendor, [*order, place])
+                added = True
+            return found
+
+        def ended(job, phase):
+            if account == "new" and place != logins.MAIN and not added:
+                shutil.rmtree(logins.home(vendor.id, place), ignore_errors=True)
+            done(vendor.id, phase)
 
         try:
-            job = Job(vendor, command, self.launcher, check, lambda job, phase: done(vendor.id, phase))
+            place = self._place(vendor) if account == "new" else self._account(vendor, account)
+            job = Job(vendor, command, self.launcher, check, ended, place)
             with self.lock:
                 self.job = job
         except OSError:
@@ -514,17 +649,44 @@ class AgentAccounts:
         finally:
             self.busy = False
 
-    def logout(self, vendor_id: object) -> None:
+    def prefer(self, vendor_id: object, account: object) -> None:
+        """Puts one account in front. The bots take the first that has quota left."""
+        vendor, _ = self._claim(vendor_id)
+        try:
+            account = self._account(vendor, account)
+            self._save_order(vendor, [account, *(a for a in self.order(vendor) if a != account)])
+        finally:
+            self.busy = False
+
+    def wake(self, vendor_id: object, account: object) -> None:
+        """The bots try this account again at once, for example after its plan was raised."""
+        vendor, _ = self._claim(vendor_id)
+        try:
+            logins.wake(vendor.id, self._account(vendor, account))
+        except OSError:
+            raise AccountError(503, "Máy chủ chưa lưu được thay đổi.") from None
+        finally:
+            self.busy = False
+
+    def logout(self, vendor_id: object, account: object = None) -> None:
         vendor, command = self._claim(vendor_id)
         try:
+            account = self._account(vendor, account)
             self.job = None  # its last message no longer holds
             if vendor.key:
                 self.stores[vendor.id].path.unlink(missing_ok=True)
             else:
-                self.launcher.run([*command, *vendor.logout])
+                self.launcher.run([*command, *vendor.logout], CHECK, logins.env(vendor.id, account))
             self._forget(vendor)
-            if self.check(vendor)["state"] != "off":
+            if account != logins.MAIN:  # without its folder the login is gone, whatever the CLI said
+                shutil.rmtree(logins.home(vendor.id, account))
+            elif self.check(vendor)["state"] != "off":
                 raise AccountError(503, f"Chưa xác nhận được đã gỡ {vendor.label}. Hãy bấm Kiểm tra lại.")
+            if not vendor.key:
+                logins.wake(vendor.id, account)
+                order = self.order(vendor)
+                if order != (kept := [a for a in order if a != account] or [logins.MAIN]):
+                    self._save_order(vendor, kept)
         except (OSError, subprocess.SubprocessError):
             raise AccountError(503, f"Máy chủ chưa mở được {vendor.label}.") from None
         finally:
