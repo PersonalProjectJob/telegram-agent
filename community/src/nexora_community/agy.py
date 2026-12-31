@@ -118,8 +118,10 @@ def chosen(task: str) -> list[dict]:
     return CHOICES.get(task) or task in FOLLOW and CHOICES.get("draft") or [{"vendor": "agy", "model": MODEL, "effort": ""}]
 
 
-def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
+def call(prompt: str, stop: threading.Event, *, task="draft", dna=None, check=None):
     """The primary, then the fallback when it is out of quota, signed out or gives no usable answer.
+
+    `check` raises ValueError for an answer of the wrong shape. The last model is then asked once more.
 
     Both share one deadline, because every stage plans with CALL_WINDOW for a call.
     """
@@ -128,7 +130,9 @@ def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
     choices = chosen(task)
     key = lambda choice: (choice.get("vendor", "agy"), choice["model"])
     choices = [choice for choice in choices if key(choice) not in RESTING] or choices[-1:]
-    for choice in choices:
+    for again, choice in enumerate([*choices, choices[-1]]):
+        if again == len(choices) and not (check and isinstance(failure, ValueError)):
+            break
         if stop.is_set():
             raise RuntimeError("guard_stop")
         if failure and deadline - time.monotonic() < 20:
@@ -138,6 +142,8 @@ def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
         outcome = "error"
         try:
             response = _invoke(prompt, stop, choice, attempt, deadline if choice is choices[-1] else min(deadline, begun + FIRST))
+            if check:
+                check(response)
             outcome = "ok"
             return response
         except (RuntimeError, ValueError, OSError) as error:
@@ -361,18 +367,20 @@ def review_content(thread: str, drafts: list[dict], stop: threading.Event) -> di
         "fix là gợi ý sửa cụ thể bằng tiếng Việt, một câu ngắn.\n"
         f"Luồng: {thread}\nNháp: {json.dumps(proposals, ensure_ascii=False)}"
     )
-    moderation = call(prompt, stop, task="review")
-    if (
-        not isinstance(moderation, dict)
-        or set(moderation) != set(proposals)
-    ):
-        raise ValueError("invalid_moderation")
+
+    def check(answer):
+        if not isinstance(answer, dict) or set(answer) != set(proposals):
+            raise ValueError("invalid_moderation")
+        for value in answer.values():
+            code = value.get("code") if isinstance(value, dict) else value
+            if not isinstance(code, str) or code not in CONTENT_VERDICTS:
+                raise ValueError("invalid_moderation")
+
+    moderation = call(prompt, stop, task="review", check=check)
     verdicts = {}
     for dna, value in moderation.items():
         row = value if isinstance(value, dict) else {"code": value}
-        code = row.get("code")
-        if not isinstance(code, str) or code not in CONTENT_VERDICTS:
-            raise ValueError("invalid_moderation")
+        code = row["code"]
         excerpt, fix = (" ".join(row[key].split())[:300] if isinstance(row.get(key), str) else "" for key in ("excerpt", "fix"))
         # Show a quote only when the draft really contains it.
         verdicts[dna] = "allow" if code == "allow" else dict(
@@ -391,21 +399,23 @@ def diagnose_similarity(thread: str, drafts: list[dict], stop: threading.Event) 
         "Nếu không có ý trùng, trả object rỗng.\n"
         f"Luồng: {thread}\nNháp: {json.dumps(proposals, ensure_ascii=False)}"
     )
-    diagnostics = call(prompt, stop, task="similarity")
-    if not isinstance(diagnostics, dict) or not set(diagnostics) <= set(proposals):
-        raise ValueError("invalid_similarity")
-    for dna, row in diagnostics.items():
-        if not isinstance(row, dict) or set(row) != {"status", "related_id"}:
+
+    def check(answer):
+        if not isinstance(answer, dict) or not set(answer) <= set(proposals):
             raise ValueError("invalid_similarity")
-        status, related = row["status"], row["related_id"]
-        if (
-            status not in ("duplicate", "already_covered")
-            or not isinstance(related, str)
-            or (status == "duplicate" and (related == dna or related not in proposals))
-            or (status == "already_covered" and related)
-        ):
-            raise ValueError("invalid_similarity")
-    return diagnostics
+        for dna, row in answer.items():
+            if not isinstance(row, dict) or set(row) != {"status", "related_id"}:
+                raise ValueError("invalid_similarity")
+            status, related = row["status"], row["related_id"]
+            if (
+                status not in ("duplicate", "already_covered")
+                or not isinstance(related, str)
+                or (status == "duplicate" and (related == dna or related not in proposals))
+                or (status == "already_covered" and related)
+            ):
+                raise ValueError("invalid_similarity")
+
+    return call(prompt, stop, task="similarity", check=check)
 
 
 def monitored(function, items):

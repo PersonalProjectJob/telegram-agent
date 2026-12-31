@@ -64,9 +64,9 @@ ERROR_STATUSES = frozenset({
     "publish_error",
     "identity_error",
     "not_reviewed",
-    "blocked",
     "no_session",
 })
+NOTES = frozenset({"already_covered", "duplicate"})  # remarks written after a round, not what became of a draft
 UI_TIMEOUT_STATUSES = frozenset({"inbox_unavailable", "feed_unavailable"})
 MAX_RUNS = 100
 MAX_ROWS = 100
@@ -672,7 +672,7 @@ class CommunityAdmin:
                         pstats["verified"] += 1
                     elif status in ERROR_STATUSES:
                         pstats["errors"] += 1
-                    if ev_time >= pstats["last_time"]:
+                    if ev_time >= pstats["last_time"] and status not in NOTES:
                         pstats["last_time"] = ev_time
                         pstats["last_status"] = status
                 elif identity == "Lượt chạy":

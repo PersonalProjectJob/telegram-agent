@@ -1089,12 +1089,18 @@ def review_discussion(rows, stop):
         "key cho mỗi DNA. value là chuỗi unique, hoặc với bản trùng là object gồm same_as, overlap, fix. "
         "same_as là mã của nội dung bị lặp rõ nhất: mã h hoặc v của chính bản nháp đó, hoặc mã DNA của bản nháp kia. "
         "overlap là ý cụ thể bị lặp, một câu ngắn. fix là gợi ý cụ thể để bản sau không trùng, một câu ngắn. "
-        "Viết overlap và fix bằng tiếng Việt, không nhắc tới các mã. " + json.dumps(data, ensure_ascii=False)
+        "Viết overlap và fix bằng tiếng Việt, không nhắc tới các mã.\n" + json.dumps(data, ensure_ascii=False) +
+        # Said again after the data: a model that forgot it answered with the text of the drafts.
+        "\nTrả lời bằng kết luận, không chép lại bản nháp. Mẫu khi không có bản nào trùng: " +
+        json.dumps({row["dna"]: "unique" for row in rows}, ensure_ascii=False)
     )
-    result = agy.call(prompt, stop, task="similarity")
-    if (not isinstance(result, dict) or set(result) != {row["dna"] for row in rows}
-            or any(value not in ("unique", "duplicate") and not isinstance(value, dict) for value in result.values())):
-        raise ValueError("invalid_similarity_verdict")
+
+    def check(answer):
+        if (not isinstance(answer, dict) or set(answer) != {row["dna"] for row in rows}
+                or any(value not in ("unique", "duplicate") and not isinstance(value, dict) for value in answer.values())):
+            raise ValueError("invalid_similarity_verdict")
+
+    result = agy.call(prompt, stop, task="similarity", check=check)
     drafts = {row["dna"]: dict(source=f"Bản nháp cùng lượt của {row['dna']}", title=row.get("title", ""), quote=row.get("text", "")) for row in rows}
     verdicts = {}
     for dna, value in result.items():

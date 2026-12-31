@@ -160,7 +160,7 @@ const statusNode = (status, label, icon) => el('span', { class: 'status', 'data-
 
 function stripNode(history) {
   const summary = history.filter((h) => h.status !== 'none').map((h) => `${shortDay(h.day)} ${RUN_LABELS[h.status]}`).join(', ');
-  return el('span', { class: 'strip', role: 'img', 'aria-label': `14 ngày: ${summary || 'không có lần chạy'}` },
+  return el('span', { class: 'strip', role: 'img', 'aria-label': `${history.length} ngày: ${summary || 'không có lần chạy'}` },
     history.map((h) => el('span', { class: 'cell', 'data-run': h.status, title: `${shortDay(h.day)}: ${RUN_LABELS[h.status]}` }, RUN_ICONS[h.status])));
 }
 
@@ -190,7 +190,7 @@ function rowNode(bot) {
       el('span', { class: 'times' },
         el('span', null, `${bot.dna ? 'Gần nhất' : 'Chạy'}: ${when(bot.last_run?.started_at)}`),
         el('span', null, bot.dna ? bot.account_type : bot.next_run ? `Tiếp: ${when(bot.next_run)}` : bot.schedule || 'Tiếp: chưa rõ')),
-      el('span', { class: 'metrics' }, bot.metrics.slice(0, 4).map((m) => el('span', null, `${m.label} `, el('b', null, metricText(m))))),
+      el('span', { class: 'metrics' }, bot.metrics.slice(0, 5).map((m) => el('span', null, `${m.label} `, el('b', null, metricText(m))))),
       stripNode(bot.history)));
 }
 
