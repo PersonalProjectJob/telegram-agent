@@ -3,7 +3,7 @@
 The bots run as the same user, so they use the login the CLI saves. Links, codes and answers stay in memory:
 they reach no file, log or audit entry. The Hub never reads a credential. It only moves a finished Codex login.
 
-Codex, Claude and agy take several accounts, see agentfleet_common.logins. A new one joins the list when it is complete.
+Every vendor takes several accounts, or API keys, see agentfleet_common.logins. A new one joins the list when it is complete.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from agentfleet_common import logins, spend
 SIGN_IN = 15 * 60  # seconds; a Codex device code lives this long
 CHECK = 12  # below the 20 seconds after which the page gives up
 CACHE = 60
-MOST = 6  # accounts of one vendor
+MOST = 6  # accounts or keys of one vendor
 OUTPUT = 64 * 1024
 # Any of these would silently replace the subscription login that is being checked or made.
 KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
@@ -156,8 +156,9 @@ def gemini_models(key: str) -> tuple[int, object]:
 
 
 class KeyStore:
-    """The DeepSeek key of the bots, in the format agentfleet_common.ai_transport.read_key takes."""
+    """The DeepSeek keys of the bots, in the format agentfleet_common.ai_transport.read_key takes."""
 
+    ID = "deepseek"
     SCOPE = "deepseek|https://api.deepseek.com"
     NAME = "DeepSeek"
     SHAPE, SHAPED = re.compile(r"sk-[A-Za-z0-9_-]{16,200}"), "phải bắt đầu bằng sk-"
@@ -178,37 +179,57 @@ class KeyStore:
             code = 0
         return dict(state="invalid" if code == 401 else "unknown", method="", account=None)
 
-    def status(self) -> dict:
-        try:
-            key = json.loads(self.path.read_text("ascii"))["key"]
-        except FileNotFoundError:
-            return dict(state="off", method="", account=None)
-        except (OSError, ValueError, KeyError, TypeError):
-            return dict(state="unknown", method="", account=None)
-        return self.look(key)
+    def file(self, account: str = logins.MAIN) -> Path:
+        return self.path if account == logins.MAIN else logins.key_file(self.ID, account)
 
-    def save(self, key: object) -> None:
+    def read(self, account: str = logins.MAIN) -> str | None:
+        """None when there is no such key; one that cannot be read raises."""
+        try:
+            return str(json.loads(self.file(account).read_text("ascii"))["key"])
+        except FileNotFoundError:
+            return None
+        except (KeyError, TypeError):
+            raise ValueError("damaged key file") from None
+
+    def status(self, account: str = logins.MAIN) -> dict:
+        try:
+            key = self.read(account)
+        except (OSError, ValueError):
+            return dict(state="unknown", method="", account=None)
+        if key is None:
+            return dict(state="off", method="", account=None)
+        return dict(self.look(key), account="…" + key[-4:])  # the vendor's own page shows the same four
+
+    def save(self, key: object, account: str = logins.MAIN, others: tuple[str, ...] = ()) -> None:
         key = key.strip() if isinstance(key, str) else ""
         if not self.SHAPE.fullmatch(key):
             raise AccountError(400, f"Khóa {self.NAME} không đúng dạng, {self.SHAPED}.")
+        for other in others:
+            try:
+                if self.read(other) == key:
+                    raise AccountError(409, f"Khóa {self.NAME} này đã có trong danh sách.")
+            except (OSError, ValueError):
+                pass
         state = self.look(key)["state"]
         if state != "on":  # the key in use stays
             raise AccountError(400 if state == "invalid" else 503, f"{self.NAME} không nhận khóa này." if state == "invalid"
                                else f"Chưa kiểm tra được khóa với {self.NAME}. Hãy thử lại sau.")
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        handle, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".key-")  # created 0600
+        path = self.file(account)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".key-")  # created 0600
         try:
             with os.fdopen(handle, "w", encoding="ascii") as out:
                 json.dump(dict(key=key, scope=self.SCOPE), out)
-            os.replace(temp, self.path)
+            os.replace(temp, path)
         except OSError:
             os.unlink(temp)
             raise
 
 
 class GeminiKeys(KeyStore):
-    """The key of Google AI Studio, saved the same way."""
+    """The keys of Google AI Studio, saved the same way."""
 
+    ID = "gemini"
     SCOPE = "gemini|https://generativelanguage.googleapis.com"
     NAME = "Gemini"
     SHAPE, SHAPED = re.compile(r"[A-Za-z0-9._-]{20,200}"), "hãy sao chép lại toàn bộ khóa từ Google AI Studio"
@@ -429,8 +450,6 @@ class AgentAccounts:
 
     @staticmethod
     def order(vendor: Vendor) -> list[str]:
-        if vendor.key:
-            return [logins.MAIN]
         try:
             return logins.order(vendor.id)
         except (OSError, ValueError):
@@ -448,7 +467,7 @@ class AgentAccounts:
         extra = {} if vendor.key else logins.env(vendor.id, account)
         command = None if vendor.key else self.launcher.find(vendor)
         if vendor.key:
-            found = self.stores[vendor.id].status()
+            found = self.stores[vendor.id].status(account)
         elif command is None:
             found = dict(state="missing", method="", account=None)
         else:
@@ -512,7 +531,9 @@ class AgentAccounts:
         row = {key: value for key, value in best.items() if key not in ("id", "usage")}
         row.update(id=vendor.id, label=vendor.label, used_by=vendor.used_by, key=vendor.key)
         if vendor.key:
-            return dict(row, **self.spending(vendor))
+            row.update(self.spending(vendor), account=None, method="")
+            for account in accounts:
+                account["spend"] = self.spending(vendor, account["id"])["spend"]
         for account in accounts:
             account["rest"] = [dict(why=r["why"], model=r["model"], until=r["until"], reset=r.get("reset"))
                                for r in logins.rests(vendor.id, account["id"])] if len(order) > 1 else []
@@ -524,9 +545,9 @@ class AgentAccounts:
         return next((logins.env(vendor_id, a["id"]) for a in row.get("accounts", ()) if a["state"] == "on"), {})
 
     @staticmethod
-    def spending(vendor: Vendor) -> dict:
+    def spending(vendor: Vendor, account: str | None = None) -> dict:
         try:
-            return dict(currencies=spend.CURRENCIES[vendor.id], spend=spend.state(vendor.id))
+            return dict(currencies=spend.CURRENCIES[vendor.id], spend=spend.state(vendor.id, account))
         except (OSError, sqlite3.Error):
             return dict(currencies=spend.CURRENCIES[vendor.id], spend=None)  # the bots cannot read it either and send nothing
 
@@ -540,21 +561,43 @@ class AgentAccounts:
             raise AccountError(400, f"Cần đặt trần chi phí mỗi tháng, từ 0 đến {spend.HIGHEST[currency]:.0f} {currency}.")
         return float(amount)
 
-    def set_cap(self, vendor_id: object, amount: object, currency: object = "USD") -> None:
+    def set_cap(self, vendor_id: object, amount: object, currency: object = "USD", account: object = None) -> None:
+        """Of all keys of the vendor together, or of one key."""
         vendor = self.vendors.get(vendor_id) if isinstance(vendor_id, str) else None
         amount = self.cap(vendor, amount, currency)
+        if account is not None:
+            account = self._account(vendor, account)
+        self._save_cap(vendor, amount, currency, account)
+
+    @staticmethod
+    def _save_cap(vendor: Vendor, amount: float, currency: str, account: str | None) -> None:
         try:
-            spend.set_cap(vendor.id, amount, currency)
+            spend.set_cap(vendor.id, amount, currency, account)
         except (OSError, sqlite3.Error):
             raise AccountError(503, "Máy chủ chưa lưu được trần chi phí.") from None
 
-    def connected(self, vendor_id: object, account: object = None) -> bool:
-        """Whether connecting would replace a login or key. In doubt it would."""
+    def credit(self) -> dict:
+        """What is left on each DeepSeek key, for the cost page. Not added up: two keys may share one balance."""
+        try:
+            order = logins.order("deepseek")
+        except (OSError, ValueError):
+            order = [logins.MAIN]
+        left = [(row["method"].partition("Số dư ")[2], row["account"]) for row in map(self.keys.status, order) if row["state"] == "on"]
+        return dict(state="on" if left else "off", method="Số dư " + ", ".join(
+            f"{amount} ({account})" if len(left) > 1 else amount for amount, account in left))
+
+    def connected(self, vendor_id: object, account: object = None, cap: object = None, currency: object = "USD") -> bool:
+        """Whether connecting would replace a login or key, or the common cap of an earlier one. In doubt it would."""
         vendor = self.vendors.get(vendor_id) if isinstance(vendor_id, str) else None
         if vendor is None:
             return False
         if vendor.key:
-            return self.stores[vendor.id].path.exists()
+            try:
+                if not self._first(vendor):
+                    return account != "new" and self.stores[vendor.id].file(self._account(vendor, account)).exists()
+                return spend.changes(vendor.id, self.cap(vendor, cap, currency), currency)
+            except (AccountError, OSError, sqlite3.Error):  # connect() then says what is wrong
+                return True
         if account == "new":
             return False
         row = next(row for row in self.view()["vendors"] if row["id"] == vendor.id)
@@ -563,7 +606,7 @@ class AgentAccounts:
     def _account(self, vendor: Vendor, account: object) -> str:
         """One that is in the list. Without an id it is the login the CLI has by itself."""
         account = logins.MAIN if account is None else account
-        if vendor.key and account != logins.MAIN or account not in self.order(vendor):
+        if account not in self.order(vendor):
             raise AccountError(400, "Tài khoản này không còn trong danh sách. Hãy bấm Kiểm tra lại.")
         return account
 
@@ -603,10 +646,7 @@ class AgentAccounts:
         vendor, command = self._claim(vendor_id)
         if vendor.key:
             try:
-                self.cap(vendor, cap, currency)  # no key without a cap
-                self.stores[vendor.id].save(key)
-                self.set_cap(vendor.id, cap, currency)
-                self._forget(vendor)
+                self._connect_key(vendor, key, self.cap(vendor, cap, currency), currency, account)  # no key without a cap
             except OSError:
                 raise AccountError(503, "Máy chủ chưa lưu được khóa.") from None
             finally:
@@ -649,6 +689,43 @@ class AgentAccounts:
         finally:
             self.busy = False
 
+    def _first(self, vendor: Vendor) -> bool:
+        return self.order(vendor) == [logins.MAIN] and not self.stores[vendor.id].file().exists()
+
+    def _connect_key(self, vendor: Vendor, key: object, cap: float, currency: str, account: object) -> None:
+        """The cap is that of the vendor for its only key. Beside others a key gets its own, and the common one stays."""
+        order, store = self.order(vendor), self.stores[vendor.id]
+        first = self._first(vendor)
+        if adding := account == "new" and not first:
+            if len(order) >= MOST:
+                raise AccountError(409, f"{vendor.label} đã có {MOST} khóa. Hãy gỡ bớt một khóa trước.")
+            account = uuid.uuid4().hex[:8]
+        else:
+            account = logins.MAIN if first else self._account(vendor, account)
+        store.save(key, account, tuple(a for a in order if a != account))
+        try:
+            self._save_cap(vendor, cap, currency, account if adding or len(order) > 1 else None)
+            logins.wake(vendor.id, account)
+            if adding:  # last: the bots never see a key without its cap
+                self._save_order(vendor, [*order, account])
+        except (AccountError, OSError):
+            if adding:  # nobody would see it or could remove it
+                store.file(account).unlink(missing_ok=True)
+            raise
+        self._forget(vendor)
+
+    def _remove_key(self, vendor: Vendor, account: str) -> None:
+        order = self.order(vendor)
+        self.stores[vendor.id].file(account).unlink(missing_ok=True)
+        if order != (kept := [a for a in order if a != account] or [logins.MAIN]):
+            self._save_order(vendor, kept)
+        logins.wake(vendor.id, account)
+        self._forget(vendor)
+        try:
+            spend.drop_cap(vendor.id, account)
+        except sqlite3.Error:
+            raise AccountError(503, "Đã gỡ khóa nhưng máy chủ chưa ghi được sổ chi phí.") from None
+
     def prefer(self, vendor_id: object, account: object) -> None:
         """Puts one account in front. The bots take the first that has quota left."""
         vendor, _ = self._claim(vendor_id)
@@ -674,19 +751,17 @@ class AgentAccounts:
             account = self._account(vendor, account)
             self.job = None  # its last message no longer holds
             if vendor.key:
-                self.stores[vendor.id].path.unlink(missing_ok=True)
-            else:
-                self.launcher.run([*command, *vendor.logout], CHECK, logins.env(vendor.id, account))
+                return self._remove_key(vendor, account)
+            self.launcher.run([*command, *vendor.logout], CHECK, logins.env(vendor.id, account))
             self._forget(vendor)
             if account != logins.MAIN:  # without its folder the login is gone, whatever the CLI said
                 shutil.rmtree(logins.home(vendor.id, account))
             elif self.check(vendor)["state"] != "off":
                 raise AccountError(503, f"Chưa xác nhận được đã gỡ {vendor.label}. Hãy bấm Kiểm tra lại.")
-            if not vendor.key:
-                logins.wake(vendor.id, account)
-                order = self.order(vendor)
-                if order != (kept := [a for a in order if a != account] or [logins.MAIN]):
-                    self._save_order(vendor, kept)
+            logins.wake(vendor.id, account)
+            order = self.order(vendor)
+            if order != (kept := [a for a in order if a != account] or [logins.MAIN]):
+                self._save_order(vendor, kept)
         except (OSError, subprocess.SubprocessError):
             raise AccountError(503, f"Máy chủ chưa mở được {vendor.label}.") from None
         finally:

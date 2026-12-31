@@ -35,7 +35,7 @@ def apply_runtime(cfg: dict) -> None:
 CLI_DEADLINE = 77
 CALL_WINDOW = 85
 FIRST = 40  # seconds a model may take while another one waits behind it
-RESTING: set = set()  # models that failed in this run; their fallback answers at once until the next run
+RESTING: set = set()  # models that failed in this run, or (model, task); their fallback answers at once until the next run
 # While it searches: the search itself, its notes, and the tools that the rules of _search refuse.
 SEARCH_TOOLS = ("search_web", "update_steps", "read_file", "write_file", "edit_file", "run_command")
 CONTENT_POLICY = (
@@ -118,8 +118,10 @@ def chosen(task: str) -> list[dict]:
     return CHOICES.get(task) or task in FOLLOW and CHOICES.get("draft") or [{"vendor": "agy", "model": MODEL, "effort": ""}]
 
 
-def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
+def call(prompt: str, stop: threading.Event, *, task="draft", dna=None, check=None):
     """The primary, then the fallback when it is out of quota, signed out or gives no usable answer.
+
+    `check` raises ValueError for an answer of the wrong shape. The last model is then asked once more.
 
     Both share one deadline, because every stage plans with CALL_WINDOW for a call.
     """
@@ -127,8 +129,10 @@ def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
     deadline = begun + CLI_DEADLINE
     choices = chosen(task)
     key = lambda choice: (choice.get("vendor", "agy"), choice["model"])
-    choices = [choice for choice in choices if key(choice) not in RESTING] or choices[-1:]
-    for choice in choices:
+    choices = [choice for choice in choices if not {key(choice), (key(choice), task)} & RESTING] or choices[-1:]
+    for again, choice in enumerate([*choices, choices[-1]]):
+        if again == len(choices) and not (check and isinstance(failure, ValueError)):
+            break
         if stop.is_set():
             raise RuntimeError("guard_stop")
         if failure and deadline - time.monotonic() < 20:
@@ -138,6 +142,8 @@ def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
         outcome = "error"
         try:
             response = _invoke(prompt, stop, choice, attempt, deadline if choice is choices[-1] else min(deadline, begun + FIRST))
+            if check:
+                check(response)
             outcome = "ok"
             return response
         except (RuntimeError, ValueError, OSError) as error:
@@ -146,7 +152,11 @@ def call(prompt: str, stop: threading.Event, *, task="draft", dna=None):
             if str(error) == "guard_stop":
                 raise
             failure = error
-            if str(error) in ("timeout", "busy", "quota", "auth", "cap"):
+            slow = str(error) == "timeout"
+            if slow:  # too long for this task, for instance the plan. A model that is slow at a second one hangs.
+                RESTING.add((key(choice), task))
+            if str(error) in ("busy", "quota", "auth", "cap") or slow and any(
+                    row[0] == key(choice) and row[1] != task for row in list(RESTING)):
                 RESTING.add(key(choice))
         finally:
             if attempt:
@@ -235,8 +245,15 @@ def _failure(hint: str) -> RuntimeError:
 
 def _parsed(response: str):
     fence = chr(96) * 3
-    response = re.sub(r"\A" + fence + r"(?:json)?\s*|\s*" + fence + r"\Z", "", response.strip(), flags=re.I)
-    return json.loads(response)
+    response = response.strip()
+    try:
+        return json.loads(re.sub(r"\A" + fence + r"(?:json)?\s*|\s*" + fence + r"\Z", "", response, flags=re.I))
+    except ValueError:
+        # Some models think aloud first and end with the answer in a block of its own.
+        head, _, answer = response.removesuffix(fence).rpartition(fence)
+        if not head or not response.endswith(fence):
+            raise
+        return json.loads(re.sub(r"\Ajson\b", "", answer, flags=re.I))
 
 
 def _turns(stdout: str) -> list[dict]:
@@ -361,18 +378,20 @@ def review_content(thread: str, drafts: list[dict], stop: threading.Event) -> di
         "fix là gợi ý sửa cụ thể bằng tiếng Việt, một câu ngắn.\n"
         f"Luồng: {thread}\nNháp: {json.dumps(proposals, ensure_ascii=False)}"
     )
-    moderation = call(prompt, stop, task="review")
-    if (
-        not isinstance(moderation, dict)
-        or set(moderation) != set(proposals)
-    ):
-        raise ValueError("invalid_moderation")
+
+    def check(answer):
+        if not isinstance(answer, dict) or set(answer) != set(proposals):
+            raise ValueError("invalid_moderation")
+        for value in answer.values():
+            code = value.get("code") if isinstance(value, dict) else value
+            if not isinstance(code, str) or code not in CONTENT_VERDICTS:
+                raise ValueError("invalid_moderation")
+
+    moderation = call(prompt, stop, task="review", check=check)
     verdicts = {}
     for dna, value in moderation.items():
         row = value if isinstance(value, dict) else {"code": value}
-        code = row.get("code")
-        if not isinstance(code, str) or code not in CONTENT_VERDICTS:
-            raise ValueError("invalid_moderation")
+        code = row["code"]
         excerpt, fix = (" ".join(row[key].split())[:300] if isinstance(row.get(key), str) else "" for key in ("excerpt", "fix"))
         # Show a quote only when the draft really contains it.
         verdicts[dna] = "allow" if code == "allow" else dict(
@@ -391,21 +410,23 @@ def diagnose_similarity(thread: str, drafts: list[dict], stop: threading.Event) 
         "Nếu không có ý trùng, trả object rỗng.\n"
         f"Luồng: {thread}\nNháp: {json.dumps(proposals, ensure_ascii=False)}"
     )
-    diagnostics = call(prompt, stop, task="similarity")
-    if not isinstance(diagnostics, dict) or not set(diagnostics) <= set(proposals):
-        raise ValueError("invalid_similarity")
-    for dna, row in diagnostics.items():
-        if not isinstance(row, dict) or set(row) != {"status", "related_id"}:
+
+    def check(answer):
+        if not isinstance(answer, dict) or not set(answer) <= set(proposals):
             raise ValueError("invalid_similarity")
-        status, related = row["status"], row["related_id"]
-        if (
-            status not in ("duplicate", "already_covered")
-            or not isinstance(related, str)
-            or (status == "duplicate" and (related == dna or related not in proposals))
-            or (status == "already_covered" and related)
-        ):
-            raise ValueError("invalid_similarity")
-    return diagnostics
+        for dna, row in answer.items():
+            if not isinstance(row, dict) or set(row) != {"status", "related_id"}:
+                raise ValueError("invalid_similarity")
+            status, related = row["status"], row["related_id"]
+            if (
+                status not in ("duplicate", "already_covered")
+                or not isinstance(related, str)
+                or (status == "duplicate" and (related == dna or related not in proposals))
+                or (status == "already_covered" and related)
+            ):
+                raise ValueError("invalid_similarity")
+
+    return call(prompt, stop, task="similarity", check=check)
 
 
 def monitored(function, items):

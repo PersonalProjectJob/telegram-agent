@@ -1,7 +1,7 @@
 """Video makers behind one interface: Gemini Omni Flash (paid) and an offline mock.
 
-A paid video is held under the monthly cap of the Gemini key (agentfleet_common.spend), together with every other
-call of that key. Google shut Veo down in the Gemini API on 2026-10-22; Omni Flash is its named replacement.
+A paid video is held under the monthly caps of the Gemini keys (agentfleet_common.spend), together with every other
+call of them. Google shut Veo down in the Gemini API on 2026-10-22; Omni Flash is its named replacement.
 """
 
 from __future__ import annotations
@@ -119,15 +119,14 @@ class OmniVideoProvider(VideoProvider):
     def generate(self, request: VideoRequest, out_dir: Path, stop: threading.Event) -> VideoResult:
         if stop.is_set():
             raise VideoProviderError("timeout", "Đã dừng theo yêu cầu trước khi tạo video.")
-        key = media.key()
-        if not key:
+        if not media.connected():
             raise VideoProviderError("auth", "Chưa kết nối Gemini API Key ở AI & Provider.")
         seconds = max(4, min(int(request.duration_sec), 8))
         prompt = request.prompt.strip()
         if request.negative_prompt.strip():  # it has no field of its own in this API
             prompt += f"\nDo not include: {request.negative_prompt.strip()[:500]}."
         try:
-            videos, data, usd = media.make(key, self.model, prompt, {
+            videos, data, usd, key = media.make(self.model, prompt, {
                 "type": "video", "aspect_ratio": request.aspect_ratio, "resolution": request.resolution,
                 "duration": f"{seconds}s", "delivery": "uri"}, seconds)
             if not videos:
@@ -139,7 +138,7 @@ class OmniVideoProvider(VideoProvider):
             code, status = error.args
             raise VideoProviderError(code, f"{PROBLEMS[code]} (HTTP {status})") from None
         except spend.Capped:
-            raise VideoProviderError("cap", "Đã chạm trần chi phí tháng của khóa Gemini nên chưa tạo video.") from None
+            raise VideoProviderError("cap", "Đã chạm trần chi phí tháng của Gemini API nên chưa tạo video.") from None
         except TimeoutError:
             raise VideoProviderError("timeout", PROBLEMS["timeout"]) from None
         except (OSError, http.client.HTTPException, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as error:

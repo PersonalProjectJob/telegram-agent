@@ -12,7 +12,7 @@ from heapq import heappush, heappushpop
 from pathlib import Path
 
 from .bot_models import REASONS as FAILURES
-from .community_admin import ERROR_STATUSES
+from .community_admin import ERROR_STATUSES, NOTES
 from .hub import HISTORY_DAYS, STATUS_LABELS
 from .timeutil import VN, parse_time
 
@@ -26,6 +26,7 @@ RESULTS = {
     "reply_found": "Có phản hồi", "source_pause": "Tạm dừng nguồn",
     "target_unavailable": "Không mở được bài", "target_deferred": "Hoãn xử lý",
     "target_changed": "Bài đã thay đổi", "not_reviewed": "Chưa duyệt", "blocked": "Bị chặn",
+    "already_covered": "Ghi chú: ý đã có trong luồng", "duplicate": "Ghi chú: trùng ý với nháp khác",
     "draft_error": "Lỗi soạn nháp", "identity_error": "Sai danh tính", "publish_error": "Lỗi gửi",
     "inbox_unavailable": "Không mở được hộp thư", "feed_unavailable": "Không tải được bảng tin",
 }
@@ -44,7 +45,7 @@ def _level(status: str) -> str:
         return "action"
     if status in {"target_changed", "target_unavailable", "source_pause", "target_deferred"}:
         return "warning"
-    if status in {"verified", "already_present", "skip", "awaiting_approval", "dry_run", "session_verified", "session_renewed"}:
+    if status in {"verified", "already_present", "skip", "blocked", "awaiting_approval", "dry_run", "session_verified", "session_renewed"}:
         return "ok"
     return "unknown"
 
@@ -172,7 +173,7 @@ def _scan(path: Path, version: tuple, day: date, identities: tuple) -> tuple:
             if not status:
                 continue
             key = (dna, local.date())
-            if key not in latest or stamp >= latest[key][0]:
+            if status not in NOTES and (key not in latest or stamp >= latest[key][0]):
                 latest[key] = (stamp, status)
             if local.date() != day:
                 continue
@@ -181,6 +182,7 @@ def _scan(path: Path, version: tuple, day: date, identities: tuple) -> tuple:
             totals["verified"] += status == "verified"
             totals["errors"] += status in ERROR_STATUSES
             totals["skip"] += status == "skip"
+            totals["blocked"] += status == "blocked"
             action = _text(event.get("action"))
             title = _text(event.get("title"))
             candidates = event.get("candidates")
@@ -216,7 +218,7 @@ def activity_bots(accounts: list[dict], path: Path | None, day: date, selected: 
         bot_id = "dna-" + sha256(dna.encode()).hexdigest()[:16]
         totals = counts.get(dna, Counter())
         entries = logs.get(dna, [])
-        last = entries[0] if entries else None
+        last = next((entry for entry in entries if entry["status"] not in NOTES), None)
         level = last["level"] if last else "unknown"
         summary = " · ".join(filter(None, (last["action"], last["result"]))) if last else ""
         step = ("Kiểm tra tác giả và bài đích trước khi gửi lại." if level == "action"
@@ -237,7 +239,7 @@ def activity_bots(accounts: list[dict], path: Path | None, day: date, selected: 
                    reason=summary or ("Chưa có hoạt động trong ngày." if readable else "Chưa đọc được nhật ký."),
                    last_run={"started_at": last["time"], "summary": last["reason"]} if last else None,
                    metrics=[dict(key=k, label=label, value=totals[k], unit="") for k, label in
-                            (("events", "Sự kiện"), ("verified", "Đã xác minh"), ("skip", "Bỏ lượt"), ("errors", "Lỗi"))],
+                            (("events", "Sự kiện"), ("verified", "Đã xác minh"), ("skip", "Bỏ lượt"), ("blocked", "Bị chặn"), ("errors", "Lỗi"))],
                    history=history, attention=[])
         if bot_id == selected:
             bot["events"] = _with_content(path, dna, entries) if path else []

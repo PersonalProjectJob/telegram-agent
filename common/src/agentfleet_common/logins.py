@@ -3,6 +3,7 @@
 `main` is the login the CLI has by itself. Every other account has a folder of its own, which the CLI takes for its home.
 Bot Hub adds, orders and removes accounts. A bot takes the first one that does not rest and lets it rest when the vendor
 says that its quota is used up or that it is signed out. Nothing here reads or copies a credential.
+The API keys of DeepSeek and Gemini take turns by the same list. A further key is a file here instead of a folder, see paid.py.
 """
 import json
 import os
@@ -36,6 +37,13 @@ def env(vendor: str, account: str) -> dict:
     if vendor == "agy":  # the keyring holds one login for the whole user; without a bus agy keeps it in its home
         return {"HOME": folder, "DBUS_SESSION_BUS_ADDRESS": "disabled:"}
     return {"CODEX_HOME" if vendor == "codex" else "CLAUDE_CONFIG_DIR": folder}
+
+
+def key_file(vendor: str, account: str) -> Path:
+    """Where a further API key of a paid vendor lies."""
+    if not re.fullmatch(r"[a-z]+", vendor) or not ID.fullmatch(account):
+        raise ValueError("unknown account")
+    return ROOT / vendor / f"{account}.json"
 
 
 def order(vendor: str) -> list[str]:
