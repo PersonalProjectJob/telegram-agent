@@ -72,12 +72,12 @@ def scenes(raw: object) -> list[dict]:
     return found[:topics.MOST_IMAGES]
 
 
-def draw(scene: dict, secret: str, dna: str) -> bytes:
+def draw(scene: dict, dna: str) -> bytes:
     attempt = agy.USAGE.attempt("image", {"vendor": "gemini", "model": MODEL}, dna) if agy.USAGE else None
     outcome = "error"
     try:
-        parts, data, usd = media.make(secret, MODEL, f"{scene['scene']}\n{STYLES[scene['style']]} {RULES}",
-                                      {"type": "image", "mime_type": "image/jpeg", "aspect_ratio": "4:3", "image_size": "1K"}, 1)
+        parts, data, usd, _ = media.make(MODEL, f"{scene['scene']}\n{STYLES[scene['style']]} {RULES}",
+                                         {"type": "image", "mime_type": "image/jpeg", "aspect_ratio": "4:3", "image_size": "1K"}, 1)
         if attempt:
             attempt.observe({"usage": media.tokens(data)})
             attempt.row["cost"] = usd
@@ -97,7 +97,7 @@ def illustrate(folder: Path, post: dict) -> str:
 
     def one(scene):
         try:
-            return draw(scene, secret, post["dna"])
+            return draw(scene, post["dna"])
         except spend.Capped:
             return "cap"
         except media.Refused as error:
@@ -110,8 +110,7 @@ def illustrate(folder: Path, post: dict) -> str:
             return type(error).__name__
 
     try:
-        secret = media.key()
-        if not secret:
+        if not media.connected():
             raise RuntimeError("auth")
         wanted = scenes(agy.call(prompt(post, decision.load(folder, decision.IMAGES)["text"], persona_style(post["dna"])), threading.Event(), task="draft", dna=post["dna"]))
         with ThreadPoolExecutor(topics.MOST_IMAGES) as pool:

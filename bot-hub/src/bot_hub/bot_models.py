@@ -219,17 +219,25 @@ class BotModels:
         if vendor == "claude":
             return CLAUDE
         if vendor == "deepseek":
-            key = _read_json(self.accounts.keys.path, {}).get("key")
-            return self.deepseek(key) if key else []
+            return self._by_key(vendor, self.deepseek)
         if vendor == "gemini":
-            store = self.accounts.stores["gemini"]
-            key = _read_json(store.path, {}).get("key")
-            return gemini_models(store.ask(key)[1]) if key else []
+            return self._by_key(vendor, lambda key: gemini_models(self.accounts.stores["gemini"].ask(key)[1]))
         command = self.accounts.launcher.find(self.accounts.vendors[vendor])
         if not command:
             return []
         code, output = self.accounts.launcher.run([*command, *(("debug", "models") if vendor == "codex" else ("models",))], 20, self.accounts.signed_in(vendor))
         return [] if code else (codex_models if vendor == "codex" else agy_models)(output)
+
+    def _by_key(self, vendor: str, ask) -> list[dict]:
+        """From the first API key that answers."""
+        store = self.accounts.stores[vendor]
+        for account in self.accounts.order(self.accounts.vendors[vendor]):
+            try:
+                if (key := store.read(account)) and (found := ask(key)):
+                    return found
+            except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+                pass  # the next one
+        return []
 
     def _models(self, vendor: str, account: str, fresh: bool) -> list[dict]:
         """`account` tells one sign-in from the next: another account may offer other models."""

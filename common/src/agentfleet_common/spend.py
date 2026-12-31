@@ -1,4 +1,5 @@
-"""The monthly cost cap of each API key, over all bots together, and the prices it is counted with.
+"""The monthly cost cap of each paid vendor, over all its keys and all bots together, and the prices it is counted with.
+A key may have a cap of its own below that one: then another key takes over when it is reached.
 
 Before a call its highest possible cost is set aside; when that no longer fits under the cap the call is not sent.
 Afterwards the real cost takes its place. A call that was cut off keeps the highest cost, because nobody knows what
@@ -45,6 +46,10 @@ WEB_INPUT, WEB_SEARCHES = 300_000, 100  # set aside for pages the vendor reads b
 
 class Capped(Exception):
     """The month's cap leaves no room for this call."""
+
+
+class KeyCapped(Capped):
+    """Only this key has no room left. Another key of the vendor may."""
 
 
 def _name(model: str) -> str:
@@ -103,6 +108,14 @@ def _open() -> sqlite3.Connection:
         db.execute("CREATE TABLE IF NOT EXISTS limits (vendor TEXT PRIMARY KEY, amount REAL NOT NULL, currency TEXT NOT NULL)")
         db.execute("""CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, vendor TEXT NOT NULL, at REAL NOT NULL,
             model TEXT NOT NULL, usd REAL NOT NULL, searches INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS key_limits (vendor TEXT NOT NULL, account TEXT NOT NULL, amount REAL NOT NULL,
+            currency TEXT NOT NULL, PRIMARY KEY (vendor, account))""")
+        if "account" not in [row[1] for row in db.execute("PRAGMA table_info(calls)")]:
+            try:
+                db.execute("ALTER TABLE calls ADD COLUMN account TEXT NOT NULL DEFAULT 'main'")
+            except sqlite3.OperationalError as error:  # another bot was faster
+                if "duplicate column" not in str(error):
+                    raise
     except BaseException:
         db.close()
         raise
@@ -113,9 +126,14 @@ def _cap(db, vendor: str) -> tuple[float, str]:
     return db.execute("SELECT amount, currency FROM limits WHERE vendor=?", (vendor,)).fetchone() or (DEFAULT, "USD")
 
 
-def _used(db, vendor: str, now: float, currency: str = "USD") -> tuple[float, int]:
-    rows = db.execute("SELECT model, SUM(usd), SUM(searches) FROM calls WHERE vendor=? AND at>=? GROUP BY model",
-                      (vendor, month(now))).fetchall()
+def _own_cap(db, vendor: str, account: str) -> tuple[float, str] | None:
+    return db.execute("SELECT amount, currency FROM key_limits WHERE vendor=? AND account=?", (vendor, account)).fetchone()
+
+
+def _used(db, vendor: str, now: float, currency: str = "USD", account: str | None = None) -> tuple[float, int]:
+    """Of all keys, or of one."""
+    rows = db.execute("SELECT model, SUM(usd), SUM(searches) FROM calls WHERE vendor=? AND at>=? AND account=COALESCE(?,account) "
+                      "GROUP BY model", (vendor, month(now), account)).fetchall()
     return sum(_in(currency, model, usd) for model, usd, _ in rows), sum(row[2] for row in rows)
 
 
@@ -123,38 +141,57 @@ def _searching(before: int, more: int) -> float:
     return SEARCH * (max(0, before + more - FREE_SEARCHES) - max(0, before - FREE_SEARCHES))
 
 
-def set_cap(vendor: str, amount: float, currency: str = "USD") -> None:
+def set_cap(vendor: str, amount: float, currency: str = "USD", account: str | None = None) -> None:
+    """Of the vendor as a whole, or of one key."""
     if currency not in CURRENCIES.get(vendor, ()) or not 0 <= amount <= HIGHEST[currency]:
         raise ValueError("cap out of range")
     with closing(_open()) as db:
-        db.execute("INSERT OR REPLACE INTO limits VALUES (?,?,?)", (vendor, amount, currency))
+        if account is None:
+            db.execute("INSERT OR REPLACE INTO limits VALUES (?,?,?)", (vendor, amount, currency))
+        else:
+            db.execute("INSERT OR REPLACE INTO key_limits VALUES (?,?,?,?)", (vendor, account, amount, currency))
 
 
-def state(vendor: str) -> dict:
-    """What this month has used so far, calls still running at their highest cost, and the cap."""
+def changes(vendor: str, amount: float, currency: str) -> bool:
+    """Whether this would change a common cap that was set before."""
+    with closing(_open()) as db:
+        row = db.execute("SELECT amount, currency FROM limits WHERE vendor=?", (vendor,)).fetchone()
+        return row is not None and row != (amount, currency)
+
+
+def drop_cap(vendor: str, account: str) -> None:
+    """The key was removed. What it has spent still counts for the vendor."""
+    with closing(_open()) as db:
+        db.execute("DELETE FROM key_limits WHERE vendor=? AND account=?", (vendor, account))
+
+
+def state(vendor: str, account: str | None = None) -> dict:
+    """What this month has used so far, calls still running at their highest cost, and the cap (None: a key without its own)."""
     with closing(_open()) as db:
         cap, currency = _cap(db, vendor)
-        return dict(used=round(_used(db, vendor, time.time(), currency)[0], 6), cap=cap, currency=currency)
+        if account is not None:
+            cap, currency = _own_cap(db, vendor, account) or (None, currency)
+        return dict(used=round(_used(db, vendor, time.time(), currency, account)[0], 6), cap=cap, currency=currency)
 
 
-def reserve(vendor: str, model: str, size: int, web: bool) -> str:
+def reserve(vendor: str, model: str, size: int, web: bool, account: str = "main") -> str:
     """Sets the highest cost of one call aside. `size` is the request in bytes, and a token is at least one byte."""
     now = time.time()
     # A long call may end in dearer hours than it began in.
     most = [cost(model, now + later, size + (WEB_INPUT if web else 0), 0, WEB_OUTPUT if web else OUTPUT) for later in (0, 900)]
     if None in most:
         raise Capped("no price for this model")
-    return _hold(vendor, model, max(most), WEB_SEARCHES if web and vendor == "gemini" else 0)
+    return _hold(vendor, account, model, max(most), WEB_SEARCHES if web and vendor == "gemini" else 0)
 
 
-def reserve_media(model: str, size: int, units: int) -> str:
-    """The same for one video or picture, under the cap of the Gemini key it is made with."""
+def reserve_media(model: str, size: int, units: int, account: str = "main") -> str:
+    """The same for one video or picture, under the caps of the Gemini key it is made with."""
     if model not in MEDIA:
         raise Capped("no price for this model")
-    return _hold("gemini", model, media_cost(model, size, OUTPUT, (units + 1) * MEDIA[model][3]), 0)
+    return _hold("gemini", account, model, media_cost(model, size, OUTPUT, (units + 1) * MEDIA[model][3]), 0)
 
 
-def _hold(vendor: str, model: str, most: float, more_searches: int) -> str:
+def _hold(vendor: str, account: str, model: str, most: float, more_searches: int) -> str:
     now = time.time()
     with closing(_open()) as db:
         db.execute("BEGIN IMMEDIATE")  # two bots cannot both take the last of it
@@ -164,8 +201,12 @@ def _hold(vendor: str, model: str, most: float, more_searches: int) -> str:
         if used + _in(currency, model, usd) > cap:
             db.execute("ROLLBACK")
             raise Capped("monthly cap")
+        if own := _own_cap(db, vendor, account):
+            if _used(db, vendor, now, own[1], account)[0] + _in(own[1], model, usd) > own[0]:
+                db.execute("ROLLBACK")
+                raise KeyCapped("monthly cap of this key")
         call = uuid.uuid4().hex
-        db.execute("INSERT INTO calls(id,vendor,at,model,usd) VALUES (?,?,?,?,?)", (call, vendor, now, model, usd))
+        db.execute("INSERT INTO calls(id,vendor,at,model,usd,account) VALUES (?,?,?,?,?,?)", (call, vendor, now, model, usd, account))
         db.execute("COMMIT")
     return call
 

@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from agentfleet_common import topics
 
 from . import admin_ops, auth
-from .agent_accounts import AccountError, AgentAccounts, KeyStore
+from .agent_accounts import AccountError, AgentAccounts
 from .ai_gateway import Gateway, Fault, ERRORS
 from .activity import valid_bot_id, valid_day
 from .community_admin import CommunityAdmin
@@ -99,7 +99,7 @@ class HubServer(ThreadingHTTPServer):
             else:
                 self.agents = AgentAccounts()
         if not config.demo and not config.ai and folders(config):
-            self.ai.local = LocalCosts(folders(config), KeyStore().status if self.agents else None)
+            self.ai.local = LocalCosts(folders(config), self.agents.credit if self.agents else None)
         self.content_actions = ContentActions(config.demo)
         self.deals_admin: DealsAdmin | None = None
         self.community_admin: CommunityAdmin | None = None
@@ -322,7 +322,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/community/login/connect":
             return bool(self.server.logins) and self.server.logins.saved(data.get("accounts"))
         if path == "/api/agents/connect":
-            return bool(self.server.agents) and self.server.agents.connected(data.get("vendor"), data.get("account"))
+            return bool(self.server.agents) and self.server.agents.connected(
+                data.get("vendor"), data.get("account"), data.get("cap"), data.get("currency", "USD"))
         if path.startswith("/api/community/reels"):
             return path != "/api/community/reels/draft"
         return method in ("PUT", "DELETE") or path.endswith("/reset") or path in (
@@ -388,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
         """Sign the Agent CLIs in and out. Links, codes and passwords must not reach the audit log."""
         agents = self.server.agents
         fields = {"connect": {"vendor", "account", "key", "cap", "currency"}, "logout": {"vendor", "account"},
-                  "prefer": {"vendor", "account"}, "wake": {"vendor", "account"}, "cap": {"vendor", "cap", "currency"},
+                  "prefer": {"vendor", "account"}, "wake": {"vendor", "account"}, "cap": {"vendor", "account", "cap", "currency"},
                   "answer": {"job", "text"}, "cancel": {"job"}}.get(operation)
         if fields is None:
             return self._error(404, "Không tìm thấy.")
@@ -402,7 +403,7 @@ class Handler(BaseHTTPRequestHandler):
                     "agent:login", vendor, phase == "done", {"done": "Đã đăng nhập", "cancelled": "Đã hủy"}.get(phase, "Không thành công")), payload.get("key"), payload.get("cap"), payload.get("currency", "USD"),
                     payload.get("account"))
             elif operation == "cap":
-                agents.set_cap(payload.get("vendor"), payload.get("cap"), payload.get("currency", "USD"))
+                agents.set_cap(payload.get("vendor"), payload.get("cap"), payload.get("currency", "USD"), payload.get("account"))
             elif operation == "logout":
                 agents.logout(payload.get("vendor"), payload.get("account"))
             elif operation in ("prefer", "wake"):
@@ -419,7 +420,8 @@ class Handler(BaseHTTPRequestHandler):
             done = {"connect": "Bắt đầu đăng nhập", "logout": "Đã gỡ đăng nhập", "cap": "",
                     "prefer": "Ưu tiên tài khoản khác", "wake": "Dùng lại tài khoản đang nghỉ"}[operation]
             if "cap" in payload:
-                done = (done and "Đã lưu khóa, ") + f"Trần {payload['cap']:g} {payload.get('currency', 'USD')} mỗi tháng"
+                done = (done and "Đã lưu khóa, ") + f"Trần {payload['cap']:g} {payload.get('currency', 'USD')} mỗi tháng" + (
+                    f" cho khóa {payload['account']}" if operation == "cap" and payload.get("account") else "")
             self._audit("agent:" + operation, target, True, done)
         return self._json(200, {"ok": True})
 

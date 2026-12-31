@@ -3,6 +3,9 @@
 A process of its own, so that a bot can stop it like any CLI. The only code that sends the API keys saved in Bot Hub to
 a model, so that no call gets around the monthly cap in spend.py. With `web` the vendor searches and opens pages on its
 side; the prompt then has to ask for JSON itself.
+
+A vendor may have several keys. The first one in the list of Bot Hub is used; the next one takes over in the same call
+when a key has reached its own cap, is out of credit, or is refused.
 """
 import http.client
 import json
@@ -12,8 +15,9 @@ import sqlite3
 import sys
 
 try:
-    from . import spend
+    from . import logins, spend
 except ImportError:  # started by its path
+    import logins
     import spend
 
 KEYS = Path.home() / ".config/bot-agents"
@@ -26,6 +30,45 @@ def failure(status: int, raw: bytes) -> str:
     if status in (401, 403) or status == 400 and b"API_KEY_INVALID" in raw:
         return "auth"
     return "quota" if status in (402, 429) else "timeout" if status == 504 else "busy" if status in (503, 529) else "cli_failure"
+
+
+class Refused(Exception):
+    """The vendor's answer was an error. args: a word of TEXT, the HTTP status."""
+
+
+def key(vendor: str, account: str) -> str:
+    """'' when it is not there. The first key keeps the place it had when there was only one."""
+    path = KEYS / f"{vendor}.json" if account == logins.MAIN else logins.key_file(vendor, account)
+    try:
+        return json.loads(path.read_text("ascii"))["key"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def keys(vendor: str, model: str = "") -> list[tuple[str, str]]:
+    """(account, key) in the order to try. Those that rest come last: when no other works, one may have recovered."""
+    accounts = logins.ready(vendor, model)
+    try:
+        accounts = dict.fromkeys([*accounts, *logins.order(vendor)])
+    except (OSError, ValueError):
+        pass  # ready() then gave the first key
+    return [(account, secret) for account in accounts if (secret := key(vendor, account))]
+
+
+def with_keys(vendor: str, model: str, send):
+    """send(account, key) with the first key that works. Raises Refused or spend.Capped when none does."""
+    failure = Refused("auth", 0)  # no key at all
+    for account, secret in keys(vendor, model):
+        try:
+            return send(account, secret)
+        except spend.KeyCapped as error:
+            failure = error
+        except Refused as error:  # these were refused before any work, so nothing is paid twice
+            if error.args[0] not in ("quota", "auth"):
+                raise
+            logins.rest(vendor, account, model, error.args[0])
+            failure = error
+    raise failure
 
 
 def deepseek(model, effort, web, prompt, key):
@@ -72,23 +115,27 @@ ASK, READ = {"deepseek": deepseek, "gemini": gemini}, {"deepseek": deepseek_repl
 def ask(vendor: str, model: str, effort: str, web: bool, prompt: str) -> tuple[str, dict]:
     """What went wrong ('' for nothing), and the reply. Tokens of an unusable answer are reported: they were paid for."""
     reply = {}
-    try:
-        key = json.loads((KEYS / f"{vendor}.json").read_text("ascii"))["key"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return "auth", reply
-    path, headers, body = ASK[vendor](model, effort, web, prompt, key)
-    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    connection = http.client.HTTPSConnection(HOSTS[vendor], timeout=900 if web else 75)
-    try:
-        connection.connect()  # before anything is set aside: a network that is down costs nothing
-        call = spend.reserve(vendor, model, len(raw), web)
-        connection.request("POST", path, raw, {**headers, "Content-Type": "application/json"})
-        response = connection.getresponse()
-        answer = response.read(20_000_000)
+
+    def send(account, secret):
+        path, headers, body = ASK[vendor](model, effort, web, prompt, secret)
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        connection = http.client.HTTPSConnection(HOSTS[vendor], timeout=900 if web else 75)
+        try:
+            connection.connect()  # before anything is set aside: a network that is down costs nothing
+            call = spend.reserve(vendor, model, len(raw), web, account)
+            connection.request("POST", path, raw, {**headers, "Content-Type": "application/json"})
+            response = connection.getresponse()
+            answer = response.read(20_000_000)
+        finally:
+            connection.close()
         if response.status != 200:
             if response.status != 504:  # refused or failed before an answer; after a time-out nobody knows
                 spend.settle(call, None)
-            return failure(response.status, answer), reply
+            raise Refused(failure(response.status, answer), response.status)
+        return call, answer
+
+    try:
+        call, answer = with_keys(vendor, model, send)
         served, usage, searches, text = READ[vendor](json.loads(answer))
         spend.settle(call, usage, searches)
         reply = {"model": served, "usage": usage}
@@ -98,14 +145,14 @@ def ask(vendor: str, model: str, effort: str, web: bool, prompt: str) -> tuple[s
             # DeepSeek numbers search results with a fragment (".../page/#1") that is not part of the address.
             text = re.sub(r'(https?://[^\s"]+?)#\d+(?=")', r"\1", text)
         return "" if text.strip() else "cli_failure", dict(reply, response=text)
+    except Refused as error:
+        return error.args[0], reply
     except spend.Capped:
         return "cap", reply
     except TimeoutError:
         return "timeout", reply
     except (OSError, http.client.HTTPException, sqlite3.Error, ValueError, KeyError, IndexError, TypeError, AttributeError):
         return "cli_failure", reply
-    finally:
-        connection.close()
 
 
 def main() -> int:
