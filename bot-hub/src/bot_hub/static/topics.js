@@ -10,7 +10,7 @@ const TopicsTab = (() => {
   };
   const SOURCE = { google: 'Google Trends', x: 'X.com', instagram: 'Instagram', tiktok: 'TikTok', web: 'Web' };
   const PROBLEM = {
-    cap: 'đã chạm trần chi phí tháng', quota: 'hết hạn mức', auth: 'khóa API bị từ chối', timeout: 'quá thời gian chờ', busy: 'hãng đang quá tải',
+    cap: 'đã chạm trần chi phí tháng', quota: 'hết hạn mức', auth: 'khóa API hoặc tài khoản bị từ chối', timeout: 'quá thời gian chờ', busy: 'hãng đang quá tải',
     no_model: 'chưa có model tìm được web, hãy chọn ở AI & Provider → Tìm xu hướng và nguồn', no_source: 'không có nguồn đáng tin', bad_answer: 'model trả lời sai định dạng', cli_failure: 'hãng từ chối yêu cầu', no_image: 'model không trả về hình',
   };
   let data = null;
