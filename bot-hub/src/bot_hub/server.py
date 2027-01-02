@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import socket
 import sqlite3
+import tempfile
 import threading
 import time
 from http import HTTPStatus
@@ -13,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from agentfleet_common import topics
+from agentfleet_common.reels_store import MAX_VIDEO_BYTES
 
 from . import admin_ops, auth
 from .agent_accounts import AccountError, AgentAccounts
@@ -170,6 +173,10 @@ class HubServer(ThreadingHTTPServer):
     def shutdown_request(self, request) -> None:
         self.open.pop(request, None)
         super().shutdown_request(request)
+
+    def touch_request(self, request) -> None:
+        if request in self.open:
+            self.open[request] = time.monotonic()
 
     def service_actions(self) -> None:  # called about twice a second by serve_forever
         limit = time.monotonic() - CONNECTION_SECONDS
@@ -729,14 +736,79 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.audit_log is not None:
             self.server.audit_log.record(self.client_address[0], action, target, ok, summary)
 
+    def _upload_reel_video(self, reel_id: str, query: str) -> None:
+        if self.server.reels_admin is None:
+            return self._error(404, "Quản trị Reels chưa được cấu hình.")
+        qs = parse_qs(query)
+        raw_rev = (qs.get("revision") or [""])[0]
+        try:
+            revision = int(raw_rev)
+        except ValueError:
+            return self._error(400, "Thiếu mã phiên bản (revision) hợp lệ.")
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            return self._error(400, "Content-Length không hợp lệ.")
+        if length < 16:
+            return self._error(400, "Tệp video quá nhỏ hoặc rỗng.")
+        if length > MAX_VIDEO_BYTES:
+            return self._error(413, f"Tệp video vượt quá giới hạn {MAX_VIDEO_BYTES // (1024 * 1024)} MB.")
+
+        tmp_dir = self.server.reels_admin.store.root
+        fd, tmp_name = tempfile.mkstemp(dir=tmp_dir, prefix=".upload-", suffix=".mp4")
+        tmp_path = Path(tmp_name)
+        try:
+            remaining = length
+            with os.fdopen(fd, "wb") as out:
+                while remaining > 0:
+                    self.server.touch_request(self.connection)
+                    chunk = self.rfile.read(min(STREAM_CHUNK, remaining))
+                    if not chunk:
+                        return self._error(400, "Kết nối bị ngắt trước khi tải xong video.")
+                    out.write(chunk)
+                    remaining -= len(chunk)
+            detail = self.server.reels_admin.attach_uploaded_video(reel_id, revision=revision, video_path=tmp_path)
+            if link := detail.get("video_url"):
+                link += ".mp4"
+                detail = dict(detail, watch_url=f"{link}?pass={self.server.passes.make(link)}")
+            self._audit("reel:upload_video", reel_id, True, f"Tải lên video MP4 ({length} bytes, rev {detail['revision']})")
+            return self._json(200, detail)
+        except ReelStoreError as error:
+            self._audit("reel:upload_video", reel_id, False, str(error))
+            return self._error(error.status, str(error))
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _mutate(self, method: str) -> None:
+        url = urlsplit(self.path)
+        path = url.path
+        upload_match = (
+            re.fullmatch(r"/api/community/reels/([^/]+)/upload-video", path)
+            if method == "POST"
+            else None
+        )
+        if upload_match:
+            if not self._host_ok():
+                return self._error(421, "Host không được phép.")
+            if not self._origin_ok():
+                return self._error(403, "Origin không được phép.")
+            if not self._signed_in():
+                return self._error(401, "Cần đăng nhập.")
+            if not self.server.hub.config.management.enabled:
+                return self._error(405, "Chỉ cho phép đọc.")
+            if self.server.password is not None and not self.server.sessions.confirmed(self._token()):
+                return self._error(428, "Cần xác nhận mật khẩu quản trị.")
+            return self._upload_reel_video(unquote(upload_match.group(1)), url.query)
+
         # Read the body first so a refusal is not lost to a connection reset.
         body = self._body()
         if not self._host_ok():
             return self._error(421, "Host không được phép.")
         if not self._origin_ok():
             return self._error(403, "Origin không được phép.")
-        path = urlsplit(self.path).path
         flags = "Path=/; HttpOnly; SameSite=Strict"
 
         if method == "POST" and path == "/api/logout":

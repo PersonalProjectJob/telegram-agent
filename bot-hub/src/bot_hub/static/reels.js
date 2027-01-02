@@ -28,11 +28,42 @@ window.BotReels = (() => {
     ['rejected', 'Từ chối'],
   ];
 
+  const FLOW_URL = 'https://labs.google/fx/tools/flow';
   const WORKING = ['queued', 'ready', 'generating'];
   const REQUEST_LONGEST = 2000;
   const usd = (value) => (value == null ? '' : ` · khoảng $${Number(value).toFixed(2)}`);
 
   const ui = { status: '', q: '', selected: '' };
+
+  async function copyText(text, showToast) {
+    if (!text) {
+      showToast('Chưa có prompt để sao chép.', 'error');
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast('Đã sao chép prompt cho Google Flow.');
+        return;
+      }
+    } catch {
+      // Fall back to textarea copy below.
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.append(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      showToast('Đã sao chép prompt cho Google Flow.');
+    } catch {
+      showToast('Không thể tự sao chép. Hãy bôi đen prompt bên dưới.', 'error');
+    } finally {
+      ta.remove();
+    }
+  }
 
   function styledBadge(el, text, tone) {
     return el('span', { class: 'reel-badge', 'data-tone': tone || 'muted' }, text);
@@ -208,8 +239,26 @@ window.BotReels = (() => {
   }
 
   async function load(host, deps) {
-    const { el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes, openVideoTopics, dialogOf } = deps;
+    const { el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, confirmAdmin, when, formatBytes, openVideoTopics, dialogOf } = deps;
     host.replaceChildren(skeleton('list', 'Đang tải danh sách bản nháp Reel…'));
+
+    const uploadVideoFile = async (reelId, revision, file) => {
+      const url = `/api/community/reels/${encodeURIComponent(reelId)}/upload-video?revision=${encodeURIComponent(String(revision))}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'video/mp4' },
+        body: file,
+        cache: 'no-store',
+      });
+      if (response.status === 401) throw new Unauthorized();
+      if (response.status === 428 && typeof confirmAdmin === 'function') {
+        await confirmAdmin();
+        return uploadVideoFile(reelId, revision, file);
+      }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw Object.assign(new Error(data.error || `HTTP ${response.status}`), { status: response.status });
+      return data;
+    };
 
     // Fields the owner types in are built once. Only the parts around them are drawn again.
     const chipsHost = el('div');
@@ -341,6 +390,103 @@ window.BotReels = (() => {
             const reelPath = `/api/community/reels/${encodeURIComponent(detail.id)}`;
             const promptIn = el('textarea', { rows: '7', maxlength: '1250', spellcheck: 'false', id: 'reel-prompt-in' });
             promptIn.value = detail.script?.video_prompt || '';
+
+            const canUpload = isScript || detail.status === 'pending_review' || detail.status === 'generation_failed';
+            let flowBox = null;
+            if (canUpload) {
+              const fileInputId = `reel-file-${detail.id.replace(/[^a-z0-9-]/gi, '')}`;
+              const fileInput = el('input', {
+                id: fileInputId,
+                type: 'file',
+                class: 'sr',
+                accept: 'video/mp4,.mp4',
+                'aria-label': 'Chọn tệp video MP4 từ Google Flow',
+              });
+              const fileNameSpan = el('span', { class: 'reel-file-name' }, 'Chọn tệp .mp4 từ Google Flow…');
+              const fileHintSpan = el('span', { class: 'reel-file-hint' }, 'MP4 ≤ 100 MB');
+              let droppedFile = null;
+
+              const updateSelectedFile = (file) => {
+                droppedFile = file || null;
+                if (file) {
+                  fileNameSpan.textContent = file.name;
+                  fileNameSpan.classList.add('has-file');
+                  fileHintSpan.textContent = formatBytes(file.size);
+                } else {
+                  fileNameSpan.textContent = 'Chọn tệp .mp4 từ Google Flow…';
+                  fileNameSpan.classList.remove('has-file');
+                  fileHintSpan.textContent = 'MP4 ≤ 100 MB';
+                }
+              };
+              fileInput.addEventListener('change', () => updateSelectedFile(fileInput.files && fileInput.files[0]));
+
+              const fileLabel = el('label', { class: 'reel-file-picker', for: fileInputId },
+                el('span', { class: 'reel-file-btn', 'aria-hidden': 'true' }, 'Chọn tệp'),
+                fileNameSpan,
+                fileHintSpan);
+              fileLabel.addEventListener('dragover', (e) => { e.preventDefault(); fileLabel.classList.add('dragover'); });
+              fileLabel.addEventListener('dragleave', () => fileLabel.classList.remove('dragover'));
+              fileLabel.addEventListener('drop', (e) => {
+                e.preventDefault();
+                fileLabel.classList.remove('dragover');
+                const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                if (f) updateSelectedFile(f);
+              });
+
+              const isFreshUpload = isScript || detail.status === 'generation_failed';
+              const uploadBtn = el('button', {
+                type: 'button',
+                class: isFreshUpload ? 'btn sm primary' : 'btn sm',
+              }, isFreshUpload ? 'Nạp video .mp4' : 'Thay video .mp4');
+              const uploadStatus = el('span', { class: 'muted reel-upload-status' });
+              uploadBtn.addEventListener('click', async () => {
+                const file = (fileInput.files && fileInput.files[0]) || droppedFile;
+                if (!file) {
+                  showToast('Hãy chọn một tệp .mp4 xuất từ Google Flow trước.', 'error');
+                  fileLabel.click();
+                  return;
+                }
+                uploadBtn.disabled = true;
+                uploadStatus.textContent = `Đang tải lên (${formatBytes(file.size)})…`;
+                try {
+                  await uploadVideoFile(detail.id, detail.revision, file);
+                  showToast('Đã nạp video .mp4 thành công — chuyển sang Duyệt clip.');
+                  shown = null;
+                  ui.selected = detail.id;
+                  if (ui.status && ui.status !== 'pending_review') ui.status = 'pending_review';
+                  renderAll();
+                } catch (err) {
+                  if (err instanceof Unauthorized) return showLogin();
+                  uploadStatus.textContent = '';
+                  showToast(err.message || 'Tải video thất bại.', 'error');
+                } finally {
+                  uploadBtn.disabled = false;
+                }
+              });
+
+              const copyBtn = el('button', { type: 'button', class: 'btn sm' }, 'Copy Prompt');
+              copyBtn.addEventListener('click', () => copyText((isScript ? promptIn.value : detail.script?.video_prompt) || '', showToast));
+              const openFlowLink = el('a', {
+                class: 'btn sm',
+                href: FLOW_URL,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              }, 'Mở Google Flow ↗');
+
+              flowBox = el('div', { class: 'reel-flow-box', 'data-mode': detail.status },
+                el('div', { class: 'reel-flow-head' },
+                  el('div', { class: 'reel-card-top' },
+                    el('strong', null, isFreshUpload
+                      ? 'Google Flow (Gói OAuth — $0 API)'
+                      : 'Thay video .mp4 (Google Flow)'),
+                    styledBadge(el, 'Flow A', 'ok')),
+                  el('div', { class: 'reel-flow-actions' }, copyBtn, openFlowLink)),
+                el('p', { class: 'muted' }, isFreshUpload
+                  ? 'Copy Prompt → tạo video 9:16 trên Google Flow bằng tài khoản OAuth của bạn → chọn hoặc kéo thả file .mp4 vào bên dưới (không tốn phí API).'
+                  : 'Nếu bạn chỉnh lại cảnh trên Google Flow, chọn hoặc kéo thả file .mp4 mới trước khi bấm Duyệt.'),
+                el('div', { class: 'reel-upload-row' }, fileInput, fileLabel, uploadBtn),
+                uploadStatus);
+            }
             const wishIn = el('textarea', { rows: '3', maxlength: String(REQUEST_LONGEST), id: 'reel-wish', placeholder: 'Ví dụ: bỏ tiệm nail, quay pháo hoa trên sông Sài Gòn lúc giao thừa, cuối clip có chữ Chúc mừng năm mới 2027' });
             const wishBtn = el('button', { type: 'button', class: 'btn' }, 'Viết lại kịch bản');
             wishBtn.addEventListener('click', () => {
@@ -443,13 +589,15 @@ window.BotReels = (() => {
             }
 
             const detailCard = el('div', { class: 'reel-detail' },
-              el('div', { class: 'reel-card-top' },
-                el('h3', null, `${detail.dna} · ${detail.topic_source}`),
-                styledBadge(el, st.label, st.tone),
-                detail.topic_id ? styledBadge(el, `Chủ đề #${detail.topic_id}`, 'muted') : null,
-                el('span', { class: 'muted' }, `rev ${detail.revision}`)),
+              el('div', { class: 'reel-detail-head' },
+                el('h4', { class: 'reel-detail-title' }, `${detail.dna} · ${detail.topic_source}`),
+                el('div', { class: 'reel-card-top' },
+                  styledBadge(el, st.label, st.tone),
+                  detail.topic_id ? styledBadge(el, `Chủ đề #${detail.topic_id}`, 'muted') : null,
+                  el('span', { class: 'muted' }, `rev ${detail.revision}`))),
               working ? el('p', { class: 'reel-warn', role: 'status' }, detail.status === 'ready' || detail.script_ok ? 'Kịch bản đã duyệt. Bot đang tạo clip, thường mất 1 đến 3 phút.' : 'Agent đang viết kịch bản. Bạn sẽ duyệt trước khi clip được tạo.') : null,
               detail.error_reason ? el('p', { class: 'error-text' }, `Lỗi: ${detail.error_reason}`) : null,
+              flowBox,
               el('div', { class: 'reel-stage' },
                 player,
                 el('div', { class: 'reel-facts' },
