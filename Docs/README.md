@@ -48,6 +48,8 @@ Với feature có tài liệu ở cấu trúc cũ, ghi link tới vị trí hi�
 
 **Phạm vi bàn giao.** Trong [PersonalProjectJob/telegram-agent](https://github.com/PersonalProjectJob/telegram-agent), thư mục `deploy/nexora-community/` chứa mã điều phối, hồ sơ mẫu và cấu hình systemd. Đọc runbook trước khi thao tác trên gw-01. Các tài liệu Master và nghiệp vụ mô tả giai đoạn thử nghiệm. Lịch thực tế phụ thuộc vào trạng thái dịch vụ trên máy vận hành.
 
+_v1.7.0 · 2027-01-02 12:04 (Asia/Saigon) · AlexChu · Bổ sung chế độ Flow A (`manual_flow`: Copy Prompt → Google Flow OAuth → Upload `.mp4` streaming) tích hợp thẳng vào `script_review` / `pending_review` / `generation_failed` trên `origin/main` (`d113010`)._
+
 _v1.5.0 · 2026-12-30 13:30 (Asia/Saigon) · AlexChu · Đồng bộ chủ đề Video do Owner thêm với quy trình tự động tìm nguồn kiểm chứng (`research.py` + `facts`) và gợi ý xu hướng (`trends`) trên `origin/main` (`12b8f88`)._
 
 _v1.4.0 · 2026-12-30 13:05 (Asia/Saigon) · AlexChu · Đồng bộ tính năng Reel Video với tab Chủ đề và yêu cầu (`topics.sqlite3` `kind='video'`) trên `origin/main`._

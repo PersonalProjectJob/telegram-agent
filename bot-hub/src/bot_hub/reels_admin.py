@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 from agentfleet_common import reel_qc_rules, spend, topics
-from agentfleet_common.reels_store import ARTIFACT_FILENAMES, ReelStore, ReelStoreError
+from agentfleet_common.reels_store import ARTIFACT_FILENAMES, MAX_VIDEO_BYTES, ReelStore, ReelStoreError
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
@@ -64,6 +67,57 @@ def _read_json_safe(path: Path | None) -> dict | None:
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def _validate_mp4_file(path: Path) -> None:
+    if path.is_symlink() or not path.is_file():
+        raise ReelStoreError("Tệp video tải lên không hợp lệ.", status=400)
+    size = path.stat().st_size
+    if size < 16:
+        raise ReelStoreError("Tệp video quá nhỏ hoặc rỗng.", status=400)
+    if size > MAX_VIDEO_BYTES:
+        raise ReelStoreError(f"Tệp video vượt quá giới hạn {MAX_VIDEO_BYTES // (1024 * 1024)} MB.", status=413)
+    with path.open("rb") as handle:
+        header = handle.read(16)
+    if header[4:8] != b"ftyp":
+        raise ReelStoreError("Tệp tải lên không phải định dạng MP4 hợp lệ (thiếu chữ ký ftyp).", status=400)
+
+
+def _probe_and_poster(video_path: Path, work_dir: Path) -> tuple[float, Path | None]:
+    """Best-effort ffprobe duration and ffmpeg poster extraction; never fails if ffmpeg is absent."""
+    duration = 0.0
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        try:
+            proc = subprocess.run(
+                [ffprobe, "-v", "error", "-print_format", "json", "-show_format", str(video_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode == 0:
+                raw_dur = (json.loads(proc.stdout).get("format") or {}).get("duration")
+                if raw_dur is not None:
+                    duration = max(0.0, min(600.0, round(float(raw_dur), 2)))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            duration = 0.0
+    poster_path: Path | None = None
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        candidate = work_dir / "poster.jpg"
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-y", "-ss", "0.5", "-i", str(video_path), "-frames:v", "1", "-q:v", "4", str(candidate)],
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            if proc.returncode == 0 and candidate.is_file() and candidate.stat().st_size > 0:
+                poster_path = candidate
+        except (OSError, subprocess.SubprocessError):
+            poster_path = None
+    return duration, poster_path
 
 
 def _summarize_qc(meta: dict | None) -> dict | None:
@@ -235,6 +289,26 @@ class ReelsAdmin:
             published_url=str(data.get("published_url") or ""),
             review_note=str(data.get("review_note") or ""),
         )
+        return self.get_detail(reel_id)
+
+    def attach_uploaded_video(self, reel_id: str, *, revision: int, video_path: Path) -> dict:
+        """Attach an Owner-uploaded MP4 (exported from Google Flow OAuth) and move Reel to pending_review."""
+        if type(revision) is not int or revision < 1:
+            raise ReelStoreError("Thiếu mã phiên bản (revision) hợp lệ.", status=400)
+        _validate_mp4_file(video_path)
+        with tempfile.TemporaryDirectory(prefix="bothub-reel-upload-") as tmp:
+            duration, poster_path = _probe_and_poster(video_path, Path(tmp))
+            self.store.attach_media(
+                reel_id,
+                video_src=video_path,
+                poster_src=poster_path,
+                duration_sec=duration,
+                provider="manual_flow",
+                model="google-flow-oauth",
+                estimated_usd=0.0,
+                expected_revision=revision,
+                mark_script_ok=True,
+            )
         return self.get_detail(reel_id)
 
     def delete_reel(self, reel_id: str, payload: object) -> dict:

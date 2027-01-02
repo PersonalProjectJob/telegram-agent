@@ -1301,7 +1301,7 @@ function loadActiveTab(bot) {
   else if (state.tab === 'topics') TopicsTab.load();
   else if (state.tab === 'reels' && window.BotReels) {
     window.BotReels.load($('tab-panel'), {
-      el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, when, formatBytes, dialogOf: TopicsTab.dialogOf,
+      el, panel, apiJson, showToast, askConfirm, showLogin, Unauthorized, confirmAdmin, when, formatBytes, dialogOf: TopicsTab.dialogOf,
       openVideoTopics: () => {
         if (typeof TopicsTab !== 'undefined' && TopicsTab.setKind) TopicsTab.setKind('video');
         openBotTab('topics');

@@ -474,6 +474,8 @@ class ReelStore:
         title: str | None = None,
         caption: str | None = None,
         hashtags: str | None = None,
+        expected_revision: int | None = None,
+        mark_script_ok: bool = False,
         now: datetime | None = None,
     ) -> dict:
         validate_reel_id(reel_id)
@@ -482,10 +484,13 @@ class ReelStore:
         if estimated_usd is not None and (not isinstance(estimated_usd, (int, float)) or estimated_usd < 0):
             raise ReelStoreError("Chi phí ước tính không hợp lệ.", status=400)
 
+        attachable = ("queued", "generating", "script_review", "pending_review", "generation_failed")
         with closing(self._connect()) as db:
             row = self._fetch_one(db, reel_id)
-            if row["status"] not in ("queued", "generating"):
-                raise ReelStoreError("Chỉ có thể gắn video cho Reel đang chờ hoặc đang tạo.", status=409)
+            if expected_revision is not None:
+                self._check_revision(row, expected_revision)
+            if row["status"] not in attachable:
+                raise ReelStoreError("Chỉ có thể gắn video cho Reel đang chờ kịch bản, đang tạo, chờ duyệt clip hoặc lỗi tạo.", status=409)
             item_dir = self._resolve_item_dir(row["rel_dir"])
             item_dir.mkdir(parents=True, exist_ok=True)
             rel_dir = row["rel_dir"]
@@ -504,8 +509,8 @@ class ReelStore:
             db.execute("BEGIN IMMEDIATE")
             try:
                 row = self._fetch_one(db, reel_id)
-                if row["status"] not in ("queued", "generating") or row["revision"] != expected_rev:
-                    raise ReelStoreError("Trạng thái Reel đã thay đổi trong lúc tạo video.", status=409)
+                if row["status"] not in attachable or row["revision"] != expected_rev:
+                    raise ReelStoreError("Trạng thái Reel đã thay đổi trong lúc nạp video.", status=409)
                 new_title = _clean_text(title, "Tiêu đề", TITLE_MAX) if title is not None else row["title"]
                 new_caption = (
                     _clean_text(caption, "Caption", CAPTION_MAX, required=True, multiline=True)
@@ -515,14 +520,15 @@ class ReelStore:
                 new_hashtags = _clean_text(hashtags, "Hashtags", HASHTAGS_MAX) if hashtags is not None else row["hashtags"]
                 new_provider = _clean_text(provider, "Provider", 40) if provider is not None else row["provider"]
                 new_model = _clean_text(model, "Model", 80) if model is not None else row["model"]
+                next_script_ok = 1 if mark_script_ok else row["script_ok"]
                 db.execute(
                     """UPDATE reels SET
                         updated_at=?, title=?, caption=?, hashtags=?, status='pending_review',
-                        revision=revision+1, video_sha256=?, video_bytes=?, duration_sec=?,
+                        script_ok=?, revision=revision+1, video_sha256=?, video_bytes=?, duration_sec=?,
                         provider=?, model=?, estimated_usd=?, error_reason='', media_pruned=0
                        WHERE id=? AND rel_dir=?""",
                     (
-                        stamp_iso, new_title, new_caption, new_hashtags, video_sha, video_bytes,
+                        stamp_iso, new_title, new_caption, new_hashtags, next_script_ok, video_sha, video_bytes,
                         round(float(duration_sec), 2), new_provider, new_model,
                         float(estimated_usd) if estimated_usd is not None else row["estimated_usd"],
                         reel_id, rel_dir,
